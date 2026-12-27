@@ -1,0 +1,27 @@
+[Unit]
+Description=ComfyUI B65-XPU Test Instance (isolated, card0/card1 selectable)
+After=network-online.target
+Wants=network-online.target
+# 注意：不要与同卡的其他 ComfyUI 或双卡 TP2 LLM 同时运行（严防 OOM）!
+# 启用前先检查 GPU 占用与 Conflicts= 对象。
+
+[Service]
+Type=simple
+User=yerik
+WorkingDirectory=/ai/comfyui/ComfyUI
+# 按需改 ZE_AFFINITY_MASK=0 或 1，以及端口（避免冲突 8188/8190/8200/8201）
+Environment=ZE_AFFINITY_MASK=0
+Environment=LD_LIBRARY_PATH=/ai/comfyui/venv/lib:/ai/comfyui/venv/lib/omni-native
+EnvironmentFile=/mnt/ext/comfyui-b65-xpu/env/b65-xpu.env
+
+# 常驻显存档（32GB Arc Pro B65 实测最快，配合 OMNIXPU_PIN_MEMORY=1）
+ExecStart=/ai/comfyui/venv/bin/python main.py --listen 127.0.0.1 --port 8299 --async-offload 2 --force-non-blocking
+
+# 如需 DynamicVRAM（超 32GB 工作流兜底），替换为下面两行：
+# Environment=AIMDO_XPU_ALLOCATOR_MODE=global
+# ExecStart=/ai/comfyui/venv/bin/python main.py --listen 127.0.0.1 --port 8299 --enable-dynamic-vram --reserve-vram 4 --async-offload 2 --force-non-blocking
+
+Restart=no
+
+[Install]
+WantedBy=multi-user.target

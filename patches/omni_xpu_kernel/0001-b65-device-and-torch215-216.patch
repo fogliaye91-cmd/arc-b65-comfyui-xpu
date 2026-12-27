@@ -1,0 +1,165 @@
+--- a/omni_xpu_kernel/_version.py
++++ b/omni_xpu_kernel/_version.py
+@@ -14,7 +14,7 @@
+ # they were compiled against.
+ __image_version__ = "0.2.0-b4"
+ __base_version__ = "0.2.0b4"
+-__supported_torch_minors__ = ("2.10", "2.11", "2.12", "2.13", "2.14")
++__supported_torch_minors__ = ("2.10", "2.11", "2.12", "2.13", "2.14", "2.15", "2.16")
+ __supported_xpu_targets__ = ("bmg", "ptl-h")
+ 
+ 
+--- a/setup.py
++++ b/setup.py
+@@ -52,7 +52,8 @@
+ def get_torch_cxx_standard(torch_version):
+     """Use the language level required by the selected Torch headers."""
+     torch_minor = VERSION_NAMESPACE["get_torch_minor"](torch_version)
+-    return "c++20" if torch_minor == "2.14" else "c++17"
++    minor_tuple = tuple(int(x) for x in torch_minor.split(".")[:2])
++    return "c++20" if minor_tuple >= (2, 14) else "c++17"
+ 
+ 
+ def get_linux_cxx_standard(torch_version):
+--- a/omni_xpu_kernel/csrc/bmg_device_policy.h
++++ b/omni_xpu_kernel/csrc/bmg_device_policy.h
+@@ -4,6 +4,7 @@
+ #pragma once
+ 
+ #include <cstdint>
++#include <cstdlib>
+ #include <stdexcept>
+ #include <string>
+ #include <string_view>
+@@ -54,6 +55,37 @@
+ constexpr uint32_t kArcProB60 = 0xE211;
+ constexpr uint32_t kArcProB50 = 0xE212;
+ constexpr uint32_t kArcProB70 = 0xE223;
++// Arc Pro B65 (Battlemage G21, 20 Xe) - not in the upstream SKU table.
++constexpr uint32_t kArcProB65 = 0xE222;
++
++// Local-only B65 binding. B65 falls outside classify_bmg_device_id() and would
++// otherwise resolve to generic-bmg (experimental-fallback, no measured route).
++// OMNI_XPU_B65_AS rebinds it to an existing SKU *without* setting `forced`, so
++// the B70-local measured routes (they require physical_sku==b70 && !forced)
++// remain reachable. Empty/unset keeps the upstream generic-bmg behaviour.
++inline BmgSku local_b65_mapping(uint32_t device_id) {
++    if (device_id != kArcProB65) {
++        return BmgSku::unknown;
++    }
++    const char* value = std::getenv("OMNI_XPU_B65_AS");
++    if (value == nullptr || value[0] == '\0') {
++        return BmgSku::unknown;
++    }
++    const std::string mapping(value);
++    if (mapping == "b60") {
++        return BmgSku::b60;
++    }
++    if (mapping == "b70") {
++        return BmgSku::b70;
++    }
++    if (mapping == "b580") {
++        return BmgSku::b580;
++    }
++    if (mapping == "b50") {
++        return BmgSku::b50;
++    }
++    return BmgSku::unknown;  // "generic"/"generic-bmg"/unknown -> stay generic
++}
+ 
+ constexpr BmgSku classify_bmg_device_id(uint32_t device_id) {
+     switch (device_id) {
+@@ -158,7 +190,9 @@
+         uint32_t device_id,
+         const char* forced_sku,
+         const char* b580_candidate = nullptr) {
+-    const BmgSku physical = classify_bmg_device_id(device_id);
++    const BmgSku classified = classify_bmg_device_id(device_id);
++    const BmgSku local = local_b65_mapping(device_id);
++    const BmgSku physical = (local != BmgSku::unknown) ? local : classified;
+     const bool forced = forced_sku != nullptr && forced_sku[0] != '\0';
+     BmgSku effective = physical;
+     if (forced) {
+--- a/omni_xpu_kernel/csrc/kitchen_na3d.cpp
++++ b/omni_xpu_kernel/csrc/kitchen_na3d.cpp
+@@ -1,7 +1,9 @@
+ #if defined(OMNI_XPU_ARCH_BMG)
+ #include <algorithm>
+ #include <array>
++#include <cstdlib>
+ #include <limits>
++#include <string>
+ #include "device_utils.h"
+ #include <ATen/ATen.h>
+ #include <c10/xpu/XPUStream.h>
+@@ -17,6 +19,59 @@
+ using bf16 = sycl::ext::oneapi::bfloat16;
+ using es::simd;
+ 
++// Local-only: upstream hard-gates na3d to the Arc Pro B70 (0xE223). Setting
++// OMNI_XPU_NA3D_SKU unlocks other Battlemage parts: "all" / "bmg" allow every
++// BMG device, or name a SKU ("b580" / "b60" / "b50" / "b70"), comma-separated.
++// Unset keeps the upstream behaviour exactly (B70 only).
++inline bool na3d_sku_allowed(uint32_t device_id) {
++    if (device_id == omni_xpu::device::kArcProB70) {
++        return true;
++    }
++    const char* value = std::getenv("OMNI_XPU_NA3D_SKU");
++    if (value == nullptr || value[0] == '\0') {
++        return false;
++    }
++    const char* sku = nullptr;
++    switch (device_id) {
++        case omni_xpu::device::kBmgE210:
++        case omni_xpu::device::kArcProB60:
++            sku = "b60";
++            break;
++        case omni_xpu::device::kArcB580:
++            sku = "b580";
++            break;
++        case omni_xpu::device::kArcProB50:
++            sku = "b50";
++            break;
++        default:
++            break;
++    }
++    const std::string tokens(value);
++    size_t pos = 0;
++    while (pos <= tokens.size()) {
++        const size_t comma = tokens.find(',', pos);
++        std::string token = tokens.substr(
++            pos, comma == std::string::npos ? std::string::npos : comma - pos);
++        const size_t first = token.find_first_not_of(" \t");
++        if (first == std::string::npos) {
++            token.clear();
++        } else {
++            token = token.substr(first, token.find_last_not_of(" \t") - first + 1);
++        }
++        if (token == "all" || token == "bmg") {
++            return true;
++        }
++        if (sku != nullptr && token == sku) {
++            return true;
++        }
++        if (comma == std::string::npos) {
++            break;
++        }
++        pos = comma + 1;
++    }
++    return false;
++}
++
+ // Non-causal windows shift inward at the edge. Causal windows end at the query.
+ ESIMD_INLINE int window_start(int index, int length, int kernel, bool causal) {
+     return causal ? std::max(0, index - (kernel - 1))
+@@ -175,8 +230,8 @@
+                 q.size(0) < INT32_MAX && q.size(1) < INT32_MAX && q.size(2) < INT32_MAX,
+                 "na3d dimensions exceed the native address range");
+     auto& queue = c10::xpu::getCurrentXPUStream(q.get_device()).queue();
+-    TORCH_CHECK(device::get_device_id(queue) == device::kArcProB70,
+-                "na3d requires an Arc Pro B70");
++    TORCH_CHECK(na3d_sku_allowed(device::get_device_id(queue)),
++                "na3d requires an Arc Pro B70 (or set OMNI_XPU_NA3D_SKU=bmg)");
+     auto out = at::empty_like(q);
+     if (q.numel() == 0) return out;
+     // Keep the shared square extent in the narrow kernel. Both axes clip it

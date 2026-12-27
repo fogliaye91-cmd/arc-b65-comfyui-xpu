@@ -1,0 +1,15 @@
+# comfyui-b65-xpu
+__pycache__/
+*.pyc
+*.pyo
+*.egg-info/
+build/
+dist/
+work/
+logs/
+backups/
+test-venv/
+*.whl
+*.so
+*.log
+.DS_Store
