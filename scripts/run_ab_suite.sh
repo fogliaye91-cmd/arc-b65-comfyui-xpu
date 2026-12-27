@@ -5,6 +5,7 @@ set -euo pipefail
 
 STAGE="${1:?usage: run_ab_suite.sh <stage> [env-file]}"
 ENV_FILE="${2:-}"
+MODE="${BENCH_MODE:-speed}"
 PORT="${BENCH_PORT:-8299}"
 CARD="${BENCH_CARD:-0}"
 COMFY_DIR="${COMFY_DIR:-/ai/comfyui/ComfyUI}"
@@ -75,10 +76,10 @@ for TASK in image music video; do
   echo ""
   echo "=== STAGE=$STAGE TASK=$TASK (card=$CARD port=$PORT comfy=$COMFY_DIR) ==="
   start_server "$TASK"
-  echo "  -> Run 1 (COLD, seed=1001):"
-  "$PY" "$REPO/scripts/bench_b65.py" --host "$HOST" --task "$TASK" --label "${STAGE}_cold" --seed 1001 --out "$OUT_JSON" || true
-  echo "  -> Run 2 (WARM, seed=1002):"
-  "$PY" "$REPO/scripts/bench_b65.py" --host "$HOST" --task "$TASK" --label "${STAGE}_warm" --seed 1002 --out "$OUT_JSON" || true
+  echo "  -> Run 1 (COLD, mode=$MODE, seed=2001):"
+  "$PY" "$REPO/scripts/bench_b65.py" --host "$HOST" --task "$TASK" --mode "$MODE" --label "${STAGE}_cold" --seed 2001 --out "$OUT_JSON" || true
+  echo "  -> Run 2 (WARM, mode=$MODE, seed=2002):"
+  "$PY" "$REPO/scripts/bench_b65.py" --host "$HOST" --task "$TASK" --mode "$MODE" --label "${STAGE}_warm" --seed 2002 --out "$OUT_JSON" || true
   stop_server
 done
 

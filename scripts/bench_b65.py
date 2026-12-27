@@ -35,7 +35,28 @@ def get_json(host: str, path: str) -> dict:
         return json.loads(resp.read().decode("utf-8"))
 
 
-def build_image_wf(seed: int, label: str) -> dict:
+def build_image_wf(seed: int, label: str, quality: bool = False) -> dict:
+    if quality:
+        unet_name = "qwen_image_2.1_int8_convrot.safetensors"
+        w, h, steps = 1536, 1024, 25
+        return {
+            "1": {"class_type": "UNETLoader", "inputs": {"unet_name": unet_name, "weight_dtype": "default"}},
+            "2": {"class_type": "CLIPLoader", "inputs": {"clip_name": "qwen3vl_8b_bf16.safetensors", "type": "qwen_image", "device": "default"}},
+            "3": {"class_type": "VAELoader", "inputs": {"vae_name": "qwen_image_2.1_vae_bf16.safetensors"}},
+            "4": {"class_type": "TextEncodeQwenImage21", "inputs": {
+                "clip": ["2", 0],
+                "prompt": "A serene traditional East Asian pavilion overlooking misty mountains at golden sunrise, architectural concept art, ultra detailed, dramatic warm light.",
+                "negative_prompt": "low quality, blurry, deformed",
+                "resolution": 1536,
+            }},
+            "5": {"class_type": "EmptyLatentImage", "inputs": {"width": w, "height": h, "batch_size": 1}},
+            "6": {"class_type": "KSampler", "inputs": {
+                "model": ["1", 0], "positive": ["4", 0], "negative": ["4", 1], "latent_image": ["5", 0],
+                "seed": seed, "steps": steps, "cfg": 1.0, "sampler_name": "euler", "scheduler": "simple", "denoise": 1.0,
+            }},
+            "7": {"class_type": "VAEDecode", "inputs": {"samples": ["6", 0], "vae": ["3", 0]}},
+            "8": {"class_type": "SaveImage", "inputs": {"images": ["7", 0], "filename_prefix": f"bench/{label}"}},
+        }
     return {
         "1": {"class_type": "UNETLoader", "inputs": {"unet_name": "qwen_image_2.1_turbo_int8_convrot.safetensors", "weight_dtype": "default"}},
         "2": {"class_type": "CLIPLoader", "inputs": {"clip_name": "qwen3vl_8b_bf16.safetensors", "type": "qwen_image", "device": "default"}},
@@ -75,7 +96,7 @@ def build_music_wf(seed: int, label: str, seconds: float = 30.0, steps: int = 16
             "repetition_penalty": 1.05, "cfg_scale": 1.5,
         }},
         "4": {"class_type": "ConditioningZeroOut", "inputs": {"conditioning": ["3", 0]}},
-        "5": {"class_type": "EmptyYuE2LatentAudio", "inputs": {"seconds": seconds, "batch_size": 1}},
+        "5": {"class_type": "EmptyYuE2LatentAudio", "inputs": {"seconds": ["3", 1], "batch_size": 1}},
         "6": {"class_type": "KSampler", "inputs": {
             "model": ["1", 0], "positive": ["3", 0], "negative": ["4", 0], "latent_image": ["5", 0],
             "seed": seed, "steps": steps, "cfg": 1.0, "sampler_name": "dpm_2", "scheduler": "sgm_uniform", "denoise": 1.0,
@@ -85,16 +106,14 @@ def build_music_wf(seed: int, label: str, seconds: float = 30.0, steps: int = 16
     }
 
 
-def build_video_wf(seed: int, label: str, width: int = 864, height: int = 480, length: int = 65, steps: int = 6) -> dict:
+def build_video_wf(seed: int, label: str, width: int = 864, height: int = 480, length: int = 65, steps: int = 6, use_lora: bool = True) -> dict:
     prompt = (
         "A serene wooden lantern floating slowly down a misty night river between mossy stones, "
         "warm candlelight reflecting gently on ripples, steady cinematic camera, ambient river water sounds."
     )
-    return {
+    model_ref = ["5", 0] if use_lora else ["1", 0]
+    wf = {
         "1": {"class_type": "UNETLoader", "inputs": {"unet_name": "minimax_h3_fl2va_pruned_int8_convrot.safetensors", "weight_dtype": "default"}},
-        "5": {"class_type": "LoraLoaderModelOnly", "inputs": {
-            "model": ["1", 0], "lora_name": "minimax_h3_turbo_v4_step600_ema_pruned_comfyui.safetensors", "strength_model": 1.0,
-        }},
         "2": {"class_type": "CLIPLoader", "inputs": {
             "clip_name": "MiniMax-H3/qwen3vl_32b_minimax_h3_int8_convrot.safetensors", "type": "minimax", "device": "default",
         }},
@@ -103,9 +122,9 @@ def build_video_wf(seed: int, label: str, width: int = 864, height: int = 480, l
         "6": {"class_type": "MiniMaxH3ImageToVideo", "inputs": {
             "clip": ["2", 0], "vae": ["3", 0], "prompt": prompt, "width": width, "height": height, "length": length,
         }},
-        "7": {"class_type": "BasicGuider", "inputs": {"model": ["5", 0], "conditioning": ["6", 0]}},
+        "7": {"class_type": "BasicGuider", "inputs": {"model": model_ref, "conditioning": ["6", 0]}},
         "8": {"class_type": "KSamplerSelect", "inputs": {"sampler_name": "euler"}},
-        "9": {"class_type": "BasicScheduler", "inputs": {"model": ["5", 0], "scheduler": "simple", "steps": steps, "denoise": 1.0}},
+        "9": {"class_type": "BasicScheduler", "inputs": {"model": model_ref, "scheduler": "simple", "steps": steps, "denoise": 1.0}},
         "10": {"class_type": "RandomNoise", "inputs": {"noise_seed": seed}},
         "11": {"class_type": "SamplerCustomAdvanced", "inputs": {
             "noise": ["10", 0], "guider": ["7", 0], "sampler": ["8", 0], "sigmas": ["9", 0], "latent_image": ["6", 1],
@@ -115,6 +134,11 @@ def build_video_wf(seed: int, label: str, width: int = 864, height: int = 480, l
         "14": {"class_type": "CreateVideo", "inputs": {"images": ["12", 0], "audio": ["13", 0], "fps": 24.0}},
         "15": {"class_type": "SaveVideo", "inputs": {"video": ["14", 0], "filename_prefix": f"bench/{label}", "format": "auto", "codec": "auto"}},
     }
+    if use_lora:
+        wf["5"] = {"class_type": "LoraLoaderModelOnly", "inputs": {
+            "model": ["1", 0], "lora_name": "minimax_h3_turbo_v4_step600_ema_pruned_comfyui.safetensors", "strength_model": 1.0,
+        }}
+    return wf
 
 
 def run_once(host: str, wf: dict, timeout_s: int = 900) -> dict:
@@ -155,18 +179,22 @@ def main() -> int:
     ap.add_argument("--task", required=True, choices=["image", "music", "video"])
     ap.add_argument("--label", required=True)
     ap.add_argument("--seed", type=int, required=True)
+    ap.add_argument("--mode", default="speed", choices=["speed", "quality"])
     ap.add_argument("--out", default="")
     args = ap.parse_args()
 
+    q = args.mode == "quality"
     if args.task == "image":
-        wf = build_image_wf(args.seed, f"{args.label}_image_s{args.seed}")
+        wf = build_image_wf(args.seed, f"{args.label}_{args.mode}_image_s{args.seed}", quality=q)
     elif args.task == "music":
-        wf = build_music_wf(args.seed, f"{args.label}_music_s{args.seed}")
+        wf = build_music_wf(args.seed, f"{args.label}_{args.mode}_music_s{args.seed}",
+                            seconds=60.0 if q else 30.0, steps=32 if q else 16)
     else:
-        wf = build_video_wf(args.seed, f"{args.label}_video_s{args.seed}")
+        wf = build_video_wf(args.seed, f"{args.label}_{args.mode}_video_s{args.seed}",
+                            width=864, height=480, length=124 if q else 65, steps=16 if q else 6, use_lora=not q)
 
-    res = run_once(args.host, wf)
-    res.update({"task": args.task, "label": args.label, "seed": args.seed})
+    res = run_once(args.host, wf, timeout_s=1800 if q else 900)
+    res.update({"task": args.task, "mode": args.mode, "label": args.label, "seed": args.seed})
     line = json.dumps(res, ensure_ascii=False)
     print(line, flush=True)
     if args.out:
