@@ -125,9 +125,8 @@ def main() -> int:
 
         # Check phase-9 gate_second for music3_glu_fused
         try:
-            from omni_xpu_kernel import int8 as oint8
-            native = getattr(oint8, "_native", None) or okern._C
-            fn = getattr(native, "quantize_int8_convrot_silu_mul_split", None)
+            int8_mod = getattr(okern._C, "int8", None)
+            fn = getattr(int8_mod, "quantize_int8_convrot_silu_mul_split", None)
             if fn is not None and "gate_second" in (fn.__doc__ or ""):
                 ok("omni_xpu_kernel has phase-9 gate_second (music3_glu_fused ready)")
             else:
