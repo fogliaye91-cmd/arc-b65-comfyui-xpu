@@ -26,7 +26,14 @@
 |---|---|---|---|---|
 | **1 HD image** | Qwen-Image 2.1 INT8 (`1536×1024`, 25 steps) | `47.0 s` | `24.2 s` | `1.12 it/s` |
 | **60 s song** | YuE2 3B INT8 (32 steps, full fresh AR) | — | `78.0 s` | `~1.3× RT` |
-| **5.2 s video+audio** | MiniMax H3 FL2VA INT8 (`864×480`, 124f @ 24fps, 16 steps) | `281.0 s` | `165.7 s` | `8.39 s/it` (`134 s` sampler) |
+| **5.2 s video+audio** | MiniMax H3 FL2VA INT8 (`864×480`, 124f @ 24fps, 16 steps, W4A8 TE + INT8 VAE) | `193.4 s` | `157.8 s` | `8.15 s/it` (`130 s` sampler) |
+
+## H3 Component Measurements (`864×480`, 124f, 16 steps)
+
+| Component | Size | Key Measurement | Visual Note |
+|---|---|---|---|
+| Video VAE `minimax_h3_video_vae_int8_convrot` | `2.81 GB` | Decode `17.6 s` · peak `27,579 MiB` | PSNR `46.28 dB` (visually identical to `fp16`) |
+| 32B TE `qwen3vl_32b_minimax_h3-w4a8_convrot` (XPU) | `14.97 GB` | Cold encode `8.0 s` · cold total `193.4 s` · peak `~23.6 GB` | PSNR `25.12 dB` (clean frames, composition shifts vs. 8-bit) |
 
 ## Operator Microbenchmarks (`M=4096, g=256`)
 

@@ -31,7 +31,7 @@ Full tables: **[docs/BENCHMARKS.md](docs/BENCHMARKS.md)**.
 | **Speed** | 2.7 s video+audio | MiniMax H3 FL2VA INT8 (`864×480`, 65f, 6 steps) | `108.5 s` | **`39.9 s`** | `3.29 s/it` |
 | **Quality** | 1 HD image | Qwen-Image 2.1 INT8 (`1536×1024`, 25 steps) | `47.0 s` | **`24.2 s`** | `1.12 it/s` |
 | **Quality** | 60 s song | YuE2 3B INT8 (32 steps, full fresh AR) | — | **`78.0 s`** | `~1.3× RT` |
-| **Quality** | 5.2 s video+audio | MiniMax H3 FL2VA INT8 (`864×480`, 124f, 16 steps) | `281.0 s` | **`165.7 s`** | `8.39 s/it` |
+| **Quality** | 5.2 s video+audio | MiniMax H3 FL2VA INT8 (`864×480`, 124f, 16 steps, W4A8 TE + INT8 VAE) | **`193.4 s`** | **`157.8 s`** | `8.15 s/it` |
 
 ## Recipe (Copy & Paste)
 
@@ -127,6 +127,8 @@ BENCH_MODE=quality BENCH_CARD=0 BENCH_PORT=8298 COMFY_DIR="$COMFY_DIR" BENCH_PYT
 ## Workflow Tips
 
 - **YuE2**: connect `EmptyYuE2LatentAudio.seconds` to the `FLOAT` duration output of `YuE2GenerateMusic`.
+- **MiniMax H3 Video VAE**: use `minimax_h3_video_vae_int8_convrot.safetensors` (`2.81 GB`, `17.6 s` decode, peak `27,579 MiB`, PSNR `46.28 dB`).
+- **MiniMax H3 32B TE (XPU)**: use `qwen3vl_32b_minimax_h3-w4a8_convrot.safetensors` (`14.97 GB`, `asym_w4a8_int8`) with `SelectCLIPDevice=default` (`8.0 s` cold encode on XPU; note 4-bit TE shifts composition vs. 8-bit on identical seeds, PSNR `25.12 dB`).
 - **MiniMax H3 sparse attention (`sol-attn`)**: set `dense_blocks="0-2,47-49"` for 50-layer H3 models.
 - **Optional Qwen3.5-9B W4A8 decode plugin**: run `./scripts/install_optional_mono_decode.sh "$COMFY_DIR"`.
 - **Rollback overlay**: `./scripts/apply_overlay.sh --target "$COMFY_DIR" --rollback <backup-dir>`.

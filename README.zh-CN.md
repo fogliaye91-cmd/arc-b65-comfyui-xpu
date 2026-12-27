@@ -31,7 +31,7 @@
 | **速度档** | 2.7 秒音视频 | MiniMax H3 FL2VA INT8（`864×480`, 65 帧, 6 步） | `108.5 s` | **`39.9 s`** | `3.29 s/it` |
 | **质量档** | 1 张高清图 | Qwen-Image 2.1 普通版 INT8（`1536×1024`, 25 步） | `47.0 s` | **`24.2 s`** | `1.12 it/s` |
 | **质量档** | 60 秒歌 | YuE2 3B INT8（32 步，完整重跑曲谱 + AR） | — | **`78.0 s`** | `~1.3× RT` |
-| **质量档** | 5.2 秒音视频 | MiniMax H3 FL2VA INT8（`864×480`, 124 帧, 16 步） | `281.0 s` | **`165.7 s`** | `8.39 s/it` |
+| **质量档** | 5.2 秒音视频 | MiniMax H3 FL2VA INT8（`864×480`, 124 帧, 16 步, W4A8 TE + INT8 VAE） | **`193.4 s`** | **`157.8 s`** | `8.15 s/it` |
 
 ## 配方步骤（直接照抄）
 
@@ -123,6 +123,8 @@ BENCH_MODE=quality BENCH_CARD=0 BENCH_PORT=8298 COMFY_DIR="$COMFY_DIR" BENCH_PYT
 ## 工作流配置
 
 - **YuE2**：将 `EmptyYuE2LatentAudio.seconds` 连线到 `YuE2GenerateMusic` 的 `FLOAT` 时长输出。
+- **MiniMax H3 视频 VAE**：使用 `minimax_h3_video_vae_int8_convrot.safetensors`（`2.81 GB`，解码 `17.6 s`，峰值 `27,579 MiB`，PSNR `46.28 dB`）。
+- **MiniMax H3 32B TE（XPU）**：使用 `qwen3vl_32b_minimax_h3-w4a8_convrot.safetensors`（`14.97 GB`，`asym_w4a8_int8`）并设 `SelectCLIPDevice=default`（XPU 冷编码 `8.0 s`；注：同 seed 下构图相对 8-bit 有偏移，PSNR `25.12 dB`）。
 - **MiniMax H3 稀疏注意力（`sol-attn`）**：50 层 H3 设置 `dense_blocks="0-2,47-49"`。
 - **可选 Qwen3.5-9B W4A8 解码插件**：执行 `./scripts/install_optional_mono_decode.sh "$COMFY_DIR"`。
 - **回滚 overlay**：`./scripts/apply_overlay.sh --target "$COMFY_DIR" --rollback <backup-dir>`。
