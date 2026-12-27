@@ -53,7 +53,7 @@ def pkg_version(name: str) -> str | None:
 def main() -> int:
     comfy_root = Path(os.environ.get("COMFYUI_ROOT", "/ai/comfyui/ComfyUI"))
     venv_root = Path(sys.prefix)
-    print(f"=== comfyui-b65-xpu stack check ===")
+    print(f"=== arc-b65-comfyui-xpu stack check ===")
     print(f"Platform : {platform.platform()}")
     print(f"Python   : {sys.version.split()[0]} ({sys.executable})")
     print(f"ComfyUI  : {comfy_root}")

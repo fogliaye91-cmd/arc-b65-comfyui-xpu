@@ -1,4 +1,4 @@
-# comfyui-b65-xpu
+# arc-b65-comfyui-xpu
 
 面向本机 **2× Intel Arc Pro B65（32 GB，`0xE222`，Battlemage G21 / `bmg-g21`，Linux，Python 3.14，`torch 2.15.0.dev+xpu`）** 的整合优化仓库。
 
@@ -32,6 +32,7 @@ scripts/
   test_sdpa_tiny_kv.py                  # 独立复现短 KV 长 Q bf16 SDPA NaN bug 探针
 systemd/comfyui-b65-test.service.example # 隔离测试端口 (:8299) systemd 模板
 benchmarks/                             # 来自 igerry/comfyui-b70-xpu 的压测脚本
+docs/BENCHMARKS.md                      # 本机 A/B 实测数据记录表
 ```
 
 ## 重要红线（务必遵守）
@@ -54,26 +55,26 @@ benchmarks/                             # 来自 igerry/comfyui-b70-xpu 的压�
 
 1. 先做全栈基线体检：
    ```bash
-   /ai/comfyui/venv/bin/python /mnt/ext/comfyui-b65-xpu/scripts/check_stack.py
+   /ai/comfyui/venv/bin/python /mnt/ext/arc-b65-comfyui-xpu/scripts/check_stack.py
    ```
 2. （可选，确认无冲突任务在跑后）测 `torch 2.15` 是否复现 ACE 短 KV NaN bug：
    ```bash
-   ZE_AFFINITY_MASK=0 /ai/comfyui/venv/bin/python /mnt/ext/comfyui-b65-xpu/scripts/test_sdpa_tiny_kv.py
+   ZE_AFFINITY_MASK=0 /ai/comfyui/venv/bin/python /mnt/ext/arc-b65-comfyui-xpu/scripts/test_sdpa_tiny_kv.py
    ```
 3. 预演 overlay 变更（零修改）：
    ```bash
-   /mnt/ext/comfyui-b65-xpu/scripts/apply_overlay.sh --dry-run
+   /mnt/ext/arc-b65-comfyui-xpu/scripts/apply_overlay.sh --dry-run
    ```
 4. 建议先拷贝一份测试 ComfyUI 目录（或低峰期对单卡备份后）应用 overlay，并加载 `env/b65-xpu.env`：
    ```bash
-   /mnt/ext/comfyui-b65-xpu/scripts/apply_overlay.sh --target <test-ComfyUI-dir>
+   /mnt/ext/arc-b65-comfyui-xpu/scripts/apply_overlay.sh --target <test-ComfyUI-dir>
    ```
    若回滚：`apply_overlay.sh --target <target> --rollback <backup-dir>`。
 
 ### 阶段 2：编译 B65 融合内核（解锁 ConvRot 向量化蝴蝶 / 3-D INT8 / Music 3 phase-9 GLU）
 
 ```bash
-/mnt/ext/comfyui-b65-xpu/scripts/build_kernel_b65.sh --jobs 16
+/mnt/ext/arc-b65-comfyui-xpu/scripts/build_kernel_b65.sh --jobs 16
 ```
 
 生成的 `.whl` 落在 `dist/`，**不会自动覆盖 `/ai/comfyui/venv`**。建议安装到独立的测试 venv 跑完回归与速度对比，确认收益显著再替换现网。
