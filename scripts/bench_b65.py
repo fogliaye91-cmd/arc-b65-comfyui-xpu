@@ -86,12 +86,12 @@ def build_music_wf(seed: int, label: str, seconds: float = 30.0, steps: int = 16
     return {
         "1": {"class_type": "CheckpointLoaderSimple", "inputs": {"ckpt_name": "yue2_3b_int8_convrot.safetensors"}},
         "2": {"class_type": "YuE2GenerateABC", "inputs": {
-            "clip": ["1", 1], "style": style, "lyrics": lyrics, "seed": 42, "mode": "full",
+            "clip": ["1", 1], "style": style, "lyrics": lyrics, "seed": seed, "mode": "full",
             "max_abc_tokens": 512, "temperature": 1.0, "top_p": 0.9, "top_k": 30,
             "repetition_penalty": 1.05, "penalty_window": 64,
         }},
         "3": {"class_type": "YuE2GenerateMusic", "inputs": {
-            "clip": ["1", 1], "style": style, "lyrics": lyrics, "abc": ["2", 0], "seed": 42,
+            "clip": ["1", 1], "style": style, "lyrics": lyrics, "abc": ["2", 0], "seed": seed,
             "mode": "full", "max_duration": seconds, "temperature": 1.0, "top_p": 0.9, "top_k": 30,
             "repetition_penalty": 1.05, "cfg_scale": 1.5,
         }},

@@ -24,14 +24,14 @@ Full tables: **[docs/BENCHMARKS.md](docs/BENCHMARKS.md)**.
   <img src="assets/b65-performance.svg" alt="Intel Arc Pro B65 ComfyUI Measured Performance (200 W)" width="860">
 </p>
 
-| Tier | Workload | Cold | Warm | Rate |
-|---|---|---|---|---|
-| **Speed** | Image · Qwen-Image 2.1 Turbo INT8 (`1344×768`, 8 steps) | `29.5 s` | `5.5 s` | — |
-| **Speed** | Music · YuE2 3B INT8 (`30 s`, 16 steps) | `53.6 s` | `2.0 s` | — |
-| **Speed** | Video · MiniMax H3 FL2VA INT8 (`864×480`, 65f, 6 steps) | `108.5 s` | `39.9 s` | `3.29 s/it` |
-| **Quality** | Image · Qwen-Image 2.1 INT8 (`1536×1024`, 25 steps) | `47.0 s` | `24.2 s` | `1.12 it/s` |
-| **Quality** | Music · YuE2 3B INT8 (`45 s`, 32 steps) | `69.0 s` | `4.7 s` | `31.1 tok/s` |
-| **Quality** | Video · MiniMax H3 FL2VA INT8 (`864×480`, 124f, 16 steps) | `281.0 s` | `165.7 s` | `8.39 s/it` |
+| Tier | Output | Workload | Cold | Warm | Rate |
+|---|---|---|---|---|---|
+| **Speed** | 1 image | Qwen-Image 2.1 Turbo INT8 (`1344×768`, 8 steps) | `29.5 s` | **`5.5 s`** | — |
+| **Speed** | 30 s song | YuE2 3B INT8 (16 steps, full fresh AR) | `52.1 s` | **`44.3 s`** | — |
+| **Speed** | 2.7 s video+audio | MiniMax H3 FL2VA INT8 (`864×480`, 65f, 6 steps) | `108.5 s` | **`39.9 s`** | `3.29 s/it` |
+| **Quality** | 1 HD image | Qwen-Image 2.1 INT8 (`1536×1024`, 25 steps) | `47.0 s` | **`24.2 s`** | `1.12 it/s` |
+| **Quality** | 60 s song | YuE2 3B INT8 (32 steps, full fresh AR) | — | **`78.0 s`** | `~1.3× RT` |
+| **Quality** | 5.2 s video+audio | MiniMax H3 FL2VA INT8 (`864×480`, 124f, 16 steps) | `281.0 s` | **`165.7 s`** | `8.39 s/it` |
 
 ## Recipe (Copy & Paste)
 
