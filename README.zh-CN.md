@@ -122,3 +122,10 @@ BENCH_MODE=quality BENCH_CARD=0 BENCH_PORT=8298 COMFY_DIR="$COMFY_DIR" BENCH_PYT
 - **MiniMax H3 稀疏注意力（`sol-attn`）**：50 层 H3 设置 `dense_blocks="0-2,47-49"`。
 - **可选 Qwen3.5-9B W4A8 解码插件**：执行 `./scripts/install_optional_mono_decode.sh "$COMFY_DIR"`。
 - **回滚 overlay**：`./scripts/apply_overlay.sh --target "$COMFY_DIR" --rollback <backup-dir>`。
+
+## 致谢
+
+感谢以下两个项目为本配方提供思路：
+
+- [IntelGpu-ComfyUI-Collection](https://allanmeng.github.io/IntelGpu-ComfyUI-Collection/intel-comfyui-guide/)
+- [igerry/comfyui-b70-xpu](https://github.com/igerry/comfyui-b70-xpu/)

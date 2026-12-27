@@ -126,3 +126,10 @@ BENCH_MODE=quality BENCH_CARD=0 BENCH_PORT=8298 COMFY_DIR="$COMFY_DIR" BENCH_PYT
 - **MiniMax H3 sparse attention (`sol-attn`)**: set `dense_blocks="0-2,47-49"` for 50-layer H3 models.
 - **Optional Qwen3.5-9B W4A8 decode plugin**: run `./scripts/install_optional_mono_decode.sh "$COMFY_DIR"`.
 - **Rollback overlay**: `./scripts/apply_overlay.sh --target "$COMFY_DIR" --rollback <backup-dir>`.
+
+## Acknowledgements
+
+Thanks to the following projects for the ideas and inspiration behind this recipe:
+
+- [IntelGpu-ComfyUI-Collection](https://allanmeng.github.io/IntelGpu-ComfyUI-Collection/intel-comfyui-guide/)
+- [igerry/comfyui-b70-xpu](https://github.com/igerry/comfyui-b70-xpu/)
