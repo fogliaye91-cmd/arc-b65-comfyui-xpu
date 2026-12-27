@@ -4,7 +4,7 @@
 set -euo pipefail
 
 TARGET_COMFY="${1:-}"
-REPO_URL="${MONO_DECODE_REPO:-https://github.com/intel/comfy-mono-decode-xpu.git}"
+REPO_URL="${MONO_DECODE_REPO:-https://github.com/xiangyuT/comfy-mono-decode-xpu.git}"
 
 if [[ -z "$TARGET_COMFY" ]]; then
   cat <<EOF

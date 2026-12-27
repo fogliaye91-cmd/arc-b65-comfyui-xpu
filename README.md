@@ -20,7 +20,10 @@ overlays/ComfyUI-OmniXPU/               # 合并后的纯 Python overlay（fixes
 patches/omni_xpu_kernel/
   0001-b65-device-and-torch215-216.patch # B65 + na3d + torch 2.15/2.16 补丁（可直接 patch b70-xpu kernel 树）
   b70-vs-intel-0.2.0-b3.diff            # 参考：b70-xpu 相对 Intel 0.2.0-b3 的完整 kernel diff
-patches/sycl-tla/sycl-tla-fmha-b70.patch # 参考：FMHA patch（按需核对是否适用 G21）
+patches/sycl-tla/sycl-tla-fmha-b70.patch # FMHA patch（build_kernel_b65.sh 默认应用到 intel/sycl-tla）
+patches/providers/
+  comfy-kitchen-0.2.44-xpu.patch        # 升 ComfyUI 0.49/0.50 时用（含 sol_attn wrapper / gated_delta 8-slot 守卫）
+  comfy-aimdo-0.6.2-xpu.patch           # 升 ComfyUI 0.49/0.50 时用（vbar-writeback 等 5 提交）
 scripts/
   check_stack.py                        # 全栈体检（XPU / pyzes / libdnnl / supports_* / gate_second / provider 对齐）
   apply_overlay.sh                      # 安全应用/回滚纯 Python overlay（含 --dry-run 与自动备份）

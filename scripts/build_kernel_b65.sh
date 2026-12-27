@@ -3,6 +3,7 @@
 # Combines:
 #   - igerry/comfyui-b70-xpu kernel optimizations (vectorized ConvRot butterfly,
 #     3-D int8_linear flattening, lazy rescale, RoPE subgroup, phase-9 gate_second)
+#   - intel/sycl-tla pinned at 2fc09973... + sycl-tla-fmha-b70.patch (hoist Q / barrier / lazy rescale)
 #   - IntelGpu-ComfyUI-Collection 20261227 na3d unlock (OMNI_XPU_NA3D_SKU)
 #   - Local Arc Pro B65 binding (OMNI_XPU_B65_AS) + torch 2.15/2.16 C++20 support
 #
@@ -19,19 +20,35 @@ ONEAPI_VER="${ONEAPI_VER:-2026.2}"
 OCLOC_DEVICE="${OMNI_XPU_OCLOC_DEVICE:-bmg-g21}"
 JOBS="${MAX_JOBS:-16}"
 B70_REPO="${B70_REPO:-https://github.com/igerry/comfyui-b70-xpu.git}"
+SYCL_TLA_REPO="${SYCL_TLA_REPO:-https://github.com/intel/sycl-tla.git}"
+SYCL_TLA_REV="2fc09973bfdf15755090fcb0e3b6ad236408a992"
+SKIP_SYCL_TLA_PATCH=0
 SRC_DIR=""
+SYCL_TLA_DIR=""
 FORCE_G31=0
 
 while [[ $# -gt 0 ]]; do
   case "$1" in
-    --python)      PYTHON_BIN="$2"; shift 2 ;;
-    --src)         SRC_DIR="$2"; shift 2 ;;
-    --jobs)        JOBS="$2"; shift 2 ;;
-    --oneapi-ver)  ONEAPI_VER="$2"; shift 2 ;;
-    --ocloc)       OCLOC_DEVICE="$2"; shift 2 ;;
-    --force-g31)   FORCE_G31=1; shift ;;
+    --python)              PYTHON_BIN="$2"; shift 2 ;;
+    --src)                 SRC_DIR="$2"; shift 2 ;;
+    --sycl-tla)            SYCL_TLA_DIR="$2"; shift 2 ;;
+    --skip-sycl-tla-patch) SKIP_SYCL_TLA_PATCH=1; shift ;;
+    --jobs)                JOBS="$2"; shift 2 ;;
+    --oneapi-ver)          ONEAPI_VER="$2"; shift 2 ;;
+    --ocloc)               OCLOC_DEVICE="$2"; shift 2 ;;
+    --force-g31)           FORCE_G31=1; shift ;;
     -h|--help)
-      echo "Usage: $(basename "$0") [--python <bin>] [--src <omni_xpu_kernel-dir>] [--jobs N] [--oneapi-ver 2026.2] [--ocloc bmg-g21]"
+      cat <<EOF
+Usage: $(basename "$0") [options]
+  --python <bin>          Python binary of target venv (default: /ai/comfyui/venv/bin/python)
+  --src <dir>             Existing omni_xpu_kernel source dir (default: clone b70-xpu)
+  --sycl-tla <dir>        Existing intel/sycl-tla checkout (default: clone pinned rev)
+  --skip-sycl-tla-patch   Do not apply sycl-tla-fmha-b70.patch
+  --jobs N                Parallel build jobs (default: 16)
+  --oneapi-ver VER        oneAPI compiler version (default: 2026.2)
+  --ocloc DEV             ocloc target die (default: bmg-g21 for Arc Pro B65)
+  --force-g31             Allow bmg-g31 (Arc Pro B70 ONLY)
+EOF
       exit 0 ;;
     *) echo "Unknown arg: $1" >&2; exit 2 ;;
   esac
@@ -56,41 +73,63 @@ if [[ -z "$SRC_DIR" ]]; then
   cp -a "$B70_CLONE/omni/omni_xpu_kernel" "$SRC_DIR"
 fi
 
+if [[ -z "$SYCL_TLA_DIR" ]]; then
+  SYCL_TLA_DIR="$WORK_DIR/sycl-tla"
+  if [[ ! -d "$SYCL_TLA_DIR/.git" ]]; then
+    echo "Cloning intel/sycl-tla into $SYCL_TLA_DIR ..."
+    git clone "$SYCL_TLA_REPO" "$SYCL_TLA_DIR"
+  fi
+  git -C "$SYCL_TLA_DIR" checkout -f "$SYCL_TLA_REV"
+fi
+
+if [[ "$SKIP_SYCL_TLA_PATCH" -eq 0 ]]; then
+  TLA_PATCH="$REPO_ROOT/patches/sycl-tla/sycl-tla-fmha-b70.patch"
+  echo "Applying sycl-tla FMHA optimization patch: $TLA_PATCH"
+  patch -d "$SYCL_TLA_DIR" -p1 --no-backup-if-mismatch < "$TLA_PATCH"
+fi
+
 PATCH_FILE="$REPO_ROOT/patches/omni_xpu_kernel/0001-b65-device-and-torch215-216.patch"
 echo "Applying B65 + torch 2.15/2.16 patch: $PATCH_FILE"
 patch -d "$SRC_DIR" -p1 < "$PATCH_FILE"
 
-echo "Checking Intel oneAPI setvars: $ONEAPI_SETVARS"
 if [[ ! -f "$ONEAPI_SETVARS" ]]; then
   echo "ERROR: $ONEAPI_SETVARS not found" >&2
   exit 1
 fi
+VENV_LIB="$(dirname "$(dirname "$PYTHON_BIN")")/lib"
 # shellcheck disable=SC1090
 set +u
 source "$ONEAPI_SETVARS" --force --config=/dev/null 2>/dev/null || source "$ONEAPI_SETVARS" --force
 if [[ -f "/opt/intel/oneapi/compiler/$ONEAPI_VER/env/vars.sh" ]]; then
   source "/opt/intel/oneapi/compiler/$ONEAPI_VER/env/vars.sh" --force
 fi
+export LD_LIBRARY_PATH="${VENV_LIB}:${LD_LIBRARY_PATH:-}"
 set -u
 
-export OMNI_XPU_TARGET=bmg
+export OMNI_XPU_DEVICE=bmg
 export OMNI_XPU_OCLOC_DEVICE="$OCLOC_DEVICE"
+export OMNI_XPU_REQUIRE_CUTE=1
+export CUTLASS_SYCL_ROOT="$SYCL_TLA_DIR"
+export OMNI_BUILD_JOBS="$JOBS"
 export MAX_JOBS="$JOBS"
 
 echo "=== Build config ==="
 echo "  PYTHON_BIN            = $PYTHON_BIN"
-echo "  OMNI_XPU_TARGET       = $OMNI_XPU_TARGET"
+echo "  OMNI_XPU_DEVICE       = $OMNI_XPU_DEVICE"
 echo "  OMNI_XPU_OCLOC_DEVICE = $OMNI_XPU_OCLOC_DEVICE"
-echo "  MAX_JOBS              = $MAX_JOBS"
+echo "  OMNI_XPU_REQUIRE_CUTE = $OMNI_XPU_REQUIRE_CUTE"
+echo "  CUTLASS_SYCL_ROOT     = $CUTLASS_SYCL_ROOT"
+echo "  OMNI_BUILD_JOBS       = $OMNI_BUILD_JOBS"
 echo "  SRC_DIR               = $SRC_DIR"
 echo "  DIST_DIR              = $DIST_DIR"
-which icpx ocloc cmake ninja
+icpx --version | head -1
+which ocloc cmake ninja
 
 echo
 echo "Building wheel (isolated; does NOT touch /ai/comfyui/venv)..."
 (
   cd "$SRC_DIR"
-  CODEBUDDY_SAFE_DELETE_ENABLED=0 "$PYTHON_BIN" -m pip wheel . --no-build-isolation --no-deps -w "$DIST_DIR"
+  CODEBUDDY_SAFE_DELETE_ENABLED=0 "$PYTHON_BIN" -m pip wheel . --no-build-isolation --no-deps --wheel-dir "$DIST_DIR"
 )
 
 echo
