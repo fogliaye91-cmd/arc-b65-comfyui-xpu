@@ -30,8 +30,13 @@ _BOUNDED_IN = """    if mode == "in":
         shiftB = comfy.ops.cast_to_input(shiftB, hid)
         scaleB = comfy.ops.cast_to_input(scaleB, hid)
         if hid_len is not None and emb.shape[0] > 1:
+            hid_lens = (
+                cache(f"omnixpu_hid_len_list_{branch_tag}", lambda: tuple(hid_len.tolist()))
+                if cache is not None
+                else hid_len.tolist()
+            )
             offset = 0
-            for length, shift, scale in zip(hid_len.tolist(), shiftA, scaleA):
+            for length, shift, scale in zip(hid_lens, shiftA, scaleA):
                 hid[offset:offset + length].mul_(scale + scaleB).add_(shift + shiftB)
                 offset += length
             return hid
@@ -48,8 +53,13 @@ _BOUNDED_OUT = """    if mode == "out":
         if gateB is not None:
             gateB = comfy.ops.cast_to_input(gateB, hid)
         if hid_len is not None and emb.shape[0] > 1:
+            hid_lens = (
+                cache(f"omnixpu_hid_len_list_{branch_tag}", lambda: tuple(hid_len.tolist()))
+                if cache is not None
+                else hid_len.tolist()
+            )
             offset = 0
-            for length, gate in zip(hid_len.tolist(), gateA):
+            for length, gate in zip(hid_lens, gateA):
                 hid[offset:offset + length].mul_(gate if gateB is None else gate + gateB)
                 offset += length
             return hid
