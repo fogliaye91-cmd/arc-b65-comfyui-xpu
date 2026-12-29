@@ -11,7 +11,11 @@
 # Outputs wheel into dist/ without touching /ai/comfyui/venv!
 set -euo pipefail
 
-REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+# shellcheck source=lib/common.sh disable=SC1091
+source "$SCRIPT_DIR/lib/common.sh"
+
+REPO_ROOT="$(cd "$SCRIPT_DIR/.." && pwd)"
 WORK_DIR="$REPO_ROOT/work"
 DIST_DIR="$REPO_ROOT/dist"
 PYTHON_BIN="${PYTHON_BIN:-/ai/comfyui/venv/bin/python}"
@@ -28,19 +32,8 @@ SRC_DIR=""
 SYCL_TLA_DIR=""
 FORCE_G31=0
 
-while [[ $# -gt 0 ]]; do
-  case "$1" in
-    --python)              PYTHON_BIN="$2"; shift 2 ;;
-    --src)                 SRC_DIR="$2"; shift 2 ;;
-    --b70-rev)             B70_REV="$2"; shift 2 ;;
-    --sycl-tla)            SYCL_TLA_DIR="$2"; shift 2 ;;
-    --skip-sycl-tla-patch) SKIP_SYCL_TLA_PATCH=1; shift ;;
-    --jobs)                JOBS="$2"; shift 2 ;;
-    --oneapi-ver)          ONEAPI_VER="$2"; shift 2 ;;
-    --ocloc)               OCLOC_DEVICE="$2"; shift 2 ;;
-    --force-g31)           FORCE_G31=1; shift ;;
-    -h|--help)
-      cat <<EOF
+usage() {
+  cat <<EOF
 Usage: $(basename "$0") [options]
   --python <bin>          Python binary of target venv (default: /ai/comfyui/venv/bin/python)
   --src <dir>             Existing omni_xpu_kernel source dir (default: clone pinned b70-xpu rev)
@@ -52,8 +45,21 @@ Usage: $(basename "$0") [options]
   --ocloc DEV             ocloc target die (default: bmg-g21 for Arc Pro B65)
   --force-g31             Allow bmg-g31 (Arc Pro B70 ONLY)
 EOF
-      exit 0 ;;
-    *) echo "Unknown arg: $1" >&2; exit 2 ;;
+}
+
+while [[ $# -gt 0 ]]; do
+  case "$1" in
+    --python)              require_arg_value "$1" "$#" "${2:-}"; PYTHON_BIN="$2"; shift 2 ;;
+    --src)                 require_arg_value "$1" "$#" "${2:-}"; SRC_DIR="$2"; shift 2 ;;
+    --b70-rev)             require_arg_value "$1" "$#" "${2:-}"; B70_REV="$2"; shift 2 ;;
+    --sycl-tla)            require_arg_value "$1" "$#" "${2:-}"; SYCL_TLA_DIR="$2"; shift 2 ;;
+    --skip-sycl-tla-patch) SKIP_SYCL_TLA_PATCH=1; shift ;;
+    --jobs)                require_arg_value "$1" "$#" "${2:-}"; JOBS="$2"; shift 2 ;;
+    --oneapi-ver)          require_arg_value "$1" "$#" "${2:-}"; ONEAPI_VER="$2"; shift 2 ;;
+    --ocloc)               require_arg_value "$1" "$#" "${2:-}"; OCLOC_DEVICE="$2"; shift 2 ;;
+    --force-g31)           FORCE_G31=1; shift ;;
+    -h|--help)             usage; exit 0 ;;
+    *)                     usage_error "Unknown arg: $1" ;;
   esac
 done
 
@@ -61,6 +67,23 @@ if [[ "$OCLOC_DEVICE" == "bmg-g31" && "$FORCE_G31" -ne 1 ]]; then
   echo "ERROR: refusing OMNI_XPU_OCLOC_DEVICE=bmg-g31 (Arc Pro B70). Arc Pro B65 is bmg-g21." >&2
   echo "Pass --force-g31 only if you intentionally target B70." >&2
   exit 1
+fi
+
+PATCH_FILE="$REPO_ROOT/patches/omni_xpu_kernel/0001-b65-device-and-torch215-216.patch"
+TLA_PATCH="$REPO_ROOT/patches/sycl-tla/sycl-tla-fmha-b70.patch"
+
+require_cmd git patch cmake ninja
+require_executable "$PYTHON_BIN"
+require_file "$ONEAPI_SETVARS"
+require_file "$PATCH_FILE"
+if [[ "$SKIP_SYCL_TLA_PATCH" -eq 0 ]]; then
+  require_file "$TLA_PATCH"
+fi
+if [[ -n "$SRC_DIR" ]]; then
+  require_dir "$SRC_DIR"
+fi
+if [[ -n "$SYCL_TLA_DIR" ]]; then
+  require_dir "$SYCL_TLA_DIR"
 fi
 
 mkdir -p "$WORK_DIR" "$DIST_DIR"
@@ -122,24 +145,19 @@ if [[ -z "$SYCL_TLA_DIR" ]]; then
 fi
 
 if [[ "$SKIP_SYCL_TLA_PATCH" -eq 0 ]]; then
-  TLA_PATCH="$REPO_ROOT/patches/sycl-tla/sycl-tla-fmha-b70.patch"
   echo "Applying sycl-tla FMHA optimization patch: $TLA_PATCH"
   patch -d "$SYCL_TLA_DIR" -p1 --no-backup-if-mismatch < "$TLA_PATCH"
 fi
 
-PATCH_FILE="$REPO_ROOT/patches/omni_xpu_kernel/0001-b65-device-and-torch215-216.patch"
 echo "Applying B65 + torch 2.15/2.16 patch: $PATCH_FILE"
 patch -d "$SRC_DIR" -p1 < "$PATCH_FILE"
 
-if [[ ! -f "$ONEAPI_SETVARS" ]]; then
-  echo "ERROR: $ONEAPI_SETVARS not found" >&2
-  exit 1
-fi
 VENV_LIB="$(dirname "$(dirname "$PYTHON_BIN")")/lib"
-# shellcheck disable=SC1090
 set +u
+# shellcheck disable=SC1090
 source "$ONEAPI_SETVARS" --force --config=/dev/null 2>/dev/null || source "$ONEAPI_SETVARS" --force
 if [[ -f "/opt/intel/oneapi/compiler/$ONEAPI_VER/env/vars.sh" ]]; then
+  # shellcheck disable=SC1090
   source "/opt/intel/oneapi/compiler/$ONEAPI_VER/env/vars.sh" --force
 fi
 export LD_LIBRARY_PATH="${VENV_LIB}:${LD_LIBRARY_PATH:-}"
@@ -161,8 +179,8 @@ echo "  CUTLASS_SYCL_ROOT     = $CUTLASS_SYCL_ROOT"
 echo "  OMNI_BUILD_JOBS       = $OMNI_BUILD_JOBS"
 echo "  SRC_DIR               = $SRC_DIR"
 echo "  DIST_DIR              = $DIST_DIR"
+require_cmd icpx ocloc
 icpx --version | head -1
-which ocloc cmake ninja
 
 echo
 echo "Building wheel (isolated; does NOT touch /ai/comfyui/venv)..."
