@@ -8,6 +8,7 @@ SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 source "$SCRIPT_DIR/lib/common.sh"
 
 REPO_URL="${MONO_DECODE_REPO:-https://github.com/xiangyuT/comfy-mono-decode-xpu.git}"
+MONO_DECODE_REV="${MONO_DECODE_REV:-5dee673ed9b25683048c31c83c200754da768bd2}"
 
 usage() {
   cat <<EOF
@@ -51,5 +52,33 @@ if [[ -d "$DEST" ]]; then
   exit 0
 fi
 
-git clone --depth 1 "$REPO_URL" "$DEST"
-echo "Cloned into $DEST. Restart the target test instance with MONO_DECODE_XPU=1 to build/test."
+if [[ ! "$MONO_DECODE_REV" =~ ^[0-9a-f]{40}$ ]]; then
+  echo "ERROR: MONO_DECODE_REV must be a full 40-character lowercase hex commit SHA (got: '$MONO_DECODE_REV')" >&2
+  exit 1
+fi
+
+TMP_DIR="$(mktemp -d "$TARGET_COMFY/custom_nodes/.comfy-mono-decode-xpu.tmp.XXXXXX")"
+cleanup() {
+  if [[ -n "${TMP_DIR:-}" && -d "$TMP_DIR" ]]; then
+    rm -rf "$TMP_DIR"
+  fi
+}
+trap cleanup EXIT
+
+git init "$TMP_DIR"
+git -C "$TMP_DIR" remote add origin "$REPO_URL"
+if ! git -C "$TMP_DIR" fetch --depth 1 origin "$MONO_DECODE_REV"; then
+  git -C "$TMP_DIR" fetch origin
+fi
+git -C "$TMP_DIR" checkout -f --detach "$MONO_DECODE_REV"
+
+ACTUAL_REV="$(git -C "$TMP_DIR" rev-parse HEAD)"
+if [[ "$ACTUAL_REV" != "$MONO_DECODE_REV" ]]; then
+  echo "ERROR: cloned HEAD ($ACTUAL_REV) does not match expected MONO_DECODE_REV ($MONO_DECODE_REV)" >&2
+  exit 1
+fi
+
+chmod 755 "$TMP_DIR"
+mv "$TMP_DIR" "$DEST"
+TMP_DIR=""
+echo "Cloned pinned commit $MONO_DECODE_REV into $DEST. Restart the target test instance with MONO_DECODE_XPU=1 to build/test."
