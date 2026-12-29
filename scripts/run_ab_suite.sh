@@ -8,19 +8,91 @@ ENV_FILE="${2:-}"
 MODE="${BENCH_MODE:-speed}"
 PORT="${BENCH_PORT:-8299}"
 CARD="${BENCH_CARD:-0}"
-COMFY_DIR="${COMFY_DIR:-/ai/comfyui/ComfyUI}"
-REPO="/mnt/ext/arc-b65-comfyui-xpu"
+REPO="${REPO_ROOT:-$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)}"
 OUT_JSON="$REPO/work/bench-${STAGE}.jsonl"
 LOG_DIR="$REPO/logs"
 mkdir -p "$REPO/work" "$LOG_DIR"
+
+COMFY_DIR="${COMFY_DIR:-${COMFYUI_ROOT:-}}"
+if [[ -z "$COMFY_DIR" ]]; then
+  for candidate in "$PWD/ComfyUI" "$REPO/../ComfyUI" "$HOME/ComfyUI"; do
+    if [[ -f "$candidate/main.py" ]]; then
+      COMFY_DIR="$candidate"
+      break
+    fi
+  done
+fi
+if [[ -z "$COMFY_DIR" || ! -d "$COMFY_DIR" ]]; then
+  echo "ERROR: ComfyUI directory not found${COMFY_DIR:+: $COMFY_DIR}." >&2
+  echo "Set COMFY_DIR or COMFYUI_ROOT to your ComfyUI checkout directory." >&2
+  exit 1
+fi
+if [[ ! -f "$COMFY_DIR/main.py" ]]; then
+  echo "ERROR: ComfyUI main.py not found in: $COMFY_DIR" >&2
+  echo "Set COMFY_DIR or COMFYUI_ROOT to a valid ComfyUI checkout directory." >&2
+  exit 1
+fi
+
+if [[ -n "$ENV_FILE" && ! -f "$ENV_FILE" ]]; then
+  echo "ERROR: Environment file not found: $ENV_FILE" >&2
+  exit 1
+fi
+
+PY="${BENCH_PYTHON:-${PYTHON_BIN:-}}"
+if [[ -z "$PY" && -n "${VIRTUAL_ENV:-}" ]]; then
+  for candidate in "$VIRTUAL_ENV/bin/python" "$VIRTUAL_ENV/bin/python3"; do
+    if [[ -x "$candidate" ]]; then
+      PY="$candidate"
+      break
+    fi
+  done
+fi
+if [[ -z "$PY" ]]; then
+  COMFY_PARENT="$(dirname "$COMFY_DIR")"
+  for candidate in \
+    "$COMFY_PARENT/venv/bin/python" \
+    "$COMFY_PARENT/venv/bin/python3" \
+    "$COMFY_PARENT/.venv/bin/python" \
+    "$COMFY_PARENT/.venv/bin/python3" \
+    "$COMFY_DIR/venv/bin/python" \
+    "$COMFY_DIR/venv/bin/python3" \
+    "$COMFY_DIR/.venv/bin/python" \
+    "$COMFY_DIR/.venv/bin/python3"; do
+    if [[ -x "$candidate" ]]; then
+      PY="$candidate"
+      break
+    fi
+  done
+fi
+if [[ -z "$PY" ]]; then
+  PY="$(command -v python3 2>/dev/null || true)"
+fi
+if [[ -n "$PY" ]]; then
+  if [[ "$PY" == */* ]]; then
+    if [[ ! -x "$PY" ]]; then
+      echo "ERROR: Python binary not found or not executable: $PY" >&2
+      echo "Set BENCH_PYTHON, PYTHON_BIN, activate VIRTUAL_ENV, or ensure python3 is in PATH." >&2
+      exit 1
+    fi
+  else
+    RESOLVED_PY="$(command -v "$PY" 2>/dev/null || true)"
+    if [[ -z "$RESOLVED_PY" ]]; then
+      echo "ERROR: Python binary '$PY' not found in PATH." >&2
+      echo "Set BENCH_PYTHON, PYTHON_BIN, activate VIRTUAL_ENV, or ensure python3 is in PATH." >&2
+      exit 1
+    fi
+    PY="$RESOLVED_PY"
+  fi
+else
+  echo "ERROR: Could not locate a Python binary." >&2
+  echo "Set BENCH_PYTHON, PYTHON_BIN, activate VIRTUAL_ENV, or ensure python3 is in PATH." >&2
+  exit 1
+fi
+
 rm -f "$OUT_JSON"
 
 HOST="http://127.0.0.1:$PORT"
-PY="${BENCH_PYTHON:-/ai/comfyui/venv/bin/python}"
-BASE_DIR_ARG=()
-if [[ "$COMFY_DIR" != "/ai/comfyui/ComfyUI" ]]; then
-  BASE_DIR_ARG=(--base-directory "$COMFY_DIR")
-fi
+BASE_DIR_ARG=(--base-directory "$COMFY_DIR")
 
 stop_server() {
   local pids

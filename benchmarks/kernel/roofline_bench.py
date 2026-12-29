@@ -7,11 +7,37 @@ actually sustains under the same power cap - not against a spec-sheet peak.
 Prints, for a few large bf16 GEMMs and for the H3 attention shape:
   ms, TFLOPS, median clock, average watts, and TFLOPS-per-GHz (the clock-independent figure).
 """
-import argparse, glob, time, threading, torch
+import argparse, glob, os, time, threading
+try:
+    import torch
+except ImportError:
+    torch = None
 
-FREQ = "/sys/class/drm/card2/device/tile0/gt0/freq0/act_freq"
-_hw = glob.glob("/sys/class/drm/card2/device/hwmon/hwmon*")
-ENERGY = (_hw[0] + "/energy1_input") if _hw else None
+
+def _discover_drm_telemetry(drm_root="/sys/class/drm"):
+    card = os.environ.get("XPU_DRM_CARD", "").strip()
+    if card:
+        if os.path.isabs(card):
+            card_dir = card
+        else:
+            card_name = card if card.startswith("card") else f"card{card}"
+            card_dir = os.path.join(drm_root, card_name)
+        dev_dir = os.path.join(card_dir, "device")
+        freq = os.path.join(dev_dir, "tile0/gt0/freq0/act_freq")
+        if not os.path.exists(freq):
+            freq = None
+    else:
+        matches = sorted(glob.glob(os.path.join(drm_root, "card*/device/tile0/gt0/freq0/act_freq")))
+        freq = matches[0] if matches else None
+        dev_dir = os.path.dirname(os.path.dirname(os.path.dirname(os.path.dirname(freq)))) if freq else None
+    if not dev_dir:
+        return None, None
+    hw = sorted(glob.glob(os.path.join(dev_dir, "hwmon/hwmon*/energy1_input")))
+    energy = hw[0] if hw else None
+    return freq, energy
+
+
+FREQ, ENERGY = _discover_drm_telemetry()
 
 
 def _rd(f):
@@ -28,7 +54,8 @@ class Sampler:
     def run(self):
         while not self.stop:
             try:
-                self.clk.append(int(_rd(FREQ)))
+                if FREQ:
+                    self.clk.append(int(_rd(FREQ)))
                 if ENERGY:
                     self.e.append((time.perf_counter(), int(_rd(ENERGY))))
             except Exception:
@@ -69,31 +96,41 @@ def bench(name, fn, flops, iters, rounds=3):
     return tf / ghz if ghz else 0.0
 
 
-ap = argparse.ArgumentParser()
-ap.add_argument("--iters", type=int, default=10)
-a = ap.parse_args()
-torch.manual_seed(0)
-print("shape                                    ms   TFLOPS   clock  power   per-GHz")
-per_ghz = {}
-for n in (4096, 8192, 16384):
-    x = torch.randn(n, n, device="xpu", dtype=torch.bfloat16)
-    y = torch.randn(n, n, device="xpu", dtype=torch.bfloat16)
-    per_ghz[f"gemm{n}"] = bench(f"bf16 matmul {n}^3", lambda: x @ y, 2.0 * n ** 3, a.iters)
-    del x, y
-    torch.xpu.empty_cache()
+def main():
+    if torch is None:
+        raise RuntimeError("PyTorch with XPU support is required to run roofline_bench.py")
+    ap = argparse.ArgumentParser()
+    ap.add_argument("--iters", type=int, default=10)
+    a = ap.parse_args()
+    torch.manual_seed(0)
+    print("shape                                    ms   TFLOPS   clock  power   per-GHz")
+    per_ghz = {}
+    for n in (4096, 8192, 16384):
+        x = torch.randn(n, n, device="xpu", dtype=torch.bfloat16)
+        y = torch.randn(n, n, device="xpu", dtype=torch.bfloat16)
+        per_ghz[f"gemm{n}"] = bench(f"bf16 matmul {n}^3", lambda: x @ y, 2.0 * n ** 3, a.iters)
+        del x, y
+        torch.xpu.empty_cache()
 
-from omni_xpu_kernel import cute
-M, H, D, INNER = 16332, 56, 128, 7168
-qkv = torch.randn(M, 3 * INNER, device="xpu", dtype=torch.bfloat16)
-q = qkv[:, :INNER].view(M, H, D).transpose(0, 1).unsqueeze(0)
-k = qkv[:, INNER:2 * INNER].view(M, H, D).transpose(0, 1).unsqueeze(0)
-v = qkv[:, 2 * INNER:].view(M, H, D).transpose(0, 1).unsqueeze(0)
-per_ghz["attn"] = bench("H3 DiT attention", lambda: cute.sdp_bhld_d128(q, k, v),
-                        4.0 * H * M * M * D, a.iters)
-# Compare against the LARGEST GEMM only. Short kernels (the 4096 case runs <1 ms) finish inside
-# a boost window and the 20 ms clock sampler mostly catches idle/ramp clocks, so their per-GHz
-# figure is meaningless. The 16384 case runs ~70 ms like attention and is power-limited the same way.
-ref = per_ghz["gemm16384"]
-print(f"\nattention reaches {100 * per_ghz['attn'] / ref:.0f}% of the sustained GEMM's "
-      f"clock-normalised throughput ({per_ghz['attn']:.1f} vs {ref:.1f} TFLOPS/GHz)."
-      f"\nIgnore the short-GEMM rows: their clock sample is unreliable.")
+    from omni_xpu_kernel import cute
+    M, H, D, INNER = 16332, 56, 128, 7168
+    qkv = torch.randn(M, 3 * INNER, device="xpu", dtype=torch.bfloat16)
+    q = qkv[:, :INNER].view(M, H, D).transpose(0, 1).unsqueeze(0)
+    k = qkv[:, INNER:2 * INNER].view(M, H, D).transpose(0, 1).unsqueeze(0)
+    v = qkv[:, 2 * INNER:].view(M, H, D).transpose(0, 1).unsqueeze(0)
+    per_ghz["attn"] = bench("H3 DiT attention", lambda: cute.sdp_bhld_d128(q, k, v),
+                            4.0 * H * M * M * D, a.iters)
+    # Compare against the LARGEST GEMM only. Short kernels (the 4096 case runs <1 ms) finish inside
+    # a boost window and the 20 ms clock sampler mostly catches idle/ramp clocks, so their per-GHz
+    # figure is meaningless. The 16384 case runs ~70 ms like attention and is power-limited the same way.
+    ref = per_ghz["gemm16384"]
+    if ref > 0:
+        print(f"\nattention reaches {100 * per_ghz['attn'] / ref:.0f}% of the sustained GEMM's "
+              f"clock-normalised throughput ({per_ghz['attn']:.1f} vs {ref:.1f} TFLOPS/GHz)."
+              f"\nIgnore the short-GEMM rows: their clock sample is unreliable.")
+    else:
+        print("\nClock telemetry unavailable; skipping clock-normalised throughput comparison.")
+
+
+if __name__ == "__main__":
+    main()
