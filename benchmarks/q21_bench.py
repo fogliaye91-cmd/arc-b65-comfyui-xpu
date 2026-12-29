@@ -5,12 +5,25 @@ Viggle's README (viggle: unmerged LoRA -> QwenImage21Cache -> BasicGuider, Viggl
 usage: q21_bench.py <orig|viggle> <label> <seed> [w=1280] [h=720] [steps] [host]
 env:   Q21_QUANT=bf16|int8_convrot (default bf16)   Q21_CACHE=auto|gpu|cpu|off (KV cache device)   IMG_PROMPT=... (change to defeat the node cache)
 """
-import json, os, sys, time, urllib.request, urllib.error
-mode, label, seed = sys.argv[1], sys.argv[2], int(sys.argv[3])
-W = int(sys.argv[4]) if len(sys.argv) > 4 else 1280
-H = int(sys.argv[5]) if len(sys.argv) > 5 else 720
-steps = int(sys.argv[6]) if len(sys.argv) > 6 else 25
-HOST = sys.argv[7] if len(sys.argv) > 7 else "http://127.0.0.1:8188"
+import argparse, json, os, sys, time
+
+import comfy_client
+
+ap = argparse.ArgumentParser(description="Qwen-Image 2.1 text-to-image ComfyUI benchmark.")
+ap.add_argument("mode", choices=["orig", "viggle"])
+ap.add_argument("label")
+ap.add_argument("seed", type=int)
+ap.add_argument("w", nargs="?", type=int, default=1280)
+ap.add_argument("h", nargs="?", type=int, default=720)
+ap.add_argument("steps", nargs="?", type=int, default=25)
+ap.add_argument("host", nargs="?", default="http://127.0.0.1:8188")
+args = ap.parse_args()
+
+mode, label, seed = args.mode, args.label, args.seed
+W = args.w
+H = args.h
+steps = args.steps
+HOST = args.host
 Q = os.environ.get("Q21_QUANT", "bf16")
 CACHE = os.environ.get("Q21_CACHE", "auto")   # auto|gpu|cpu|off
 PROMPT = os.environ.get("IMG_PROMPT",
@@ -42,26 +55,23 @@ else:
                "sampler": ["12", 0], "sigmas": ["13", 0], "latent_image": ["6", 0]}}
     steps = 6
 
-def call(path, data=None):
-    req = urllib.request.Request(HOST + path, data=json.dumps(data).encode() if data else None,
-                                 headers={"Content-Type": "application/json"})
-    try:
-        return json.loads(urllib.request.urlopen(req, timeout=30).read())
-    except urllib.error.HTTPError as e:
-        print(json.dumps({"label": label, "status": "http_error", "body": e.read().decode()[:1500]})); sys.exit(1)
-t0 = time.time()
-pid = call("/prompt", {"prompt": wf})["prompt_id"]
-while True:
-    time.sleep(1)
-    h = call("/history/" + pid)
-    if pid in h and h[pid].get("status", {}).get("completed") is not None:
-        st = h[pid]["status"]; break
-msgs = {m[0]: m[1] for m in st.get("messages", [])}
-ts = {k: v.get("timestamp") for k, v in msgs.items()}
-end = ts.get("execution_success") or ts.get("execution_error")
-srv = round((end - ts["execution_start"]) / 1000, 1) if end and ts.get("execution_start") else None
-err = msgs.get("execution_error", {})
-print(json.dumps({"label": label, "mode": mode, "quant": Q, "seed": seed, "status": st.get("status_str"), "server_s": srv,
+t0 = time.monotonic()
+try:
+    pid = comfy_client.submit_prompt(HOST, wf, timeout=30)
+    entry = comfy_client.poll_history(
+        HOST, pid, timeout_s=1800, poll_interval=1.0, request_timeout=30.0, start_time=t0
+    )
+except comfy_client.ComfyClientError as exc:
+    comfy_client.emit_json_error(
+        exc,
+        fields={"label": label, "mode": mode, "quant": Q, "seed": seed, "steps": steps, "res": f"{W}x{H}"},
+    )
+
+info = comfy_client.extract_execution_info(entry)
+srv = round(info.server_s, 1) if info.server_s is not None else None
+print(json.dumps({"label": label, "mode": mode, "quant": Q, "seed": seed, "status": info.status_str, "server_s": srv,
                   "steps": steps, "res": f"{W}x{H}",
-                  "err": (str(err.get("exception_type", "")) + ": " + str(err.get("exception_message", ""))[:700]) if err else ""},
-                 ensure_ascii=False))
+                  "err": info.format_error(max_msg_len=700)},
+                 ensure_ascii=False), flush=True)
+if info.is_error:
+    sys.exit(1)

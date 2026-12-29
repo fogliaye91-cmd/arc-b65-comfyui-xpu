@@ -15,24 +15,13 @@ import argparse
 import json
 import sys
 import time
-import urllib.error
-import urllib.request
 from pathlib import Path
 
+BENCHMARKS_DIR = Path(__file__).resolve().parent.parent / "benchmarks"
+if str(BENCHMARKS_DIR) not in sys.path:
+    sys.path.insert(0, str(BENCHMARKS_DIR))
 
-def post_json(host: str, path: str, body: dict) -> dict:
-    req = urllib.request.Request(
-        f"{host}{path}",
-        data=json.dumps(body).encode("utf-8"),
-        headers={"Content-Type": "application/json"},
-    )
-    with urllib.request.urlopen(req, timeout=120) as resp:
-        return json.loads(resp.read().decode("utf-8"))
-
-
-def get_json(host: str, path: str) -> dict:
-    with urllib.request.urlopen(f"{host}{path}", timeout=60) as resp:
-        return json.loads(resp.read().decode("utf-8"))
+import comfy_client  # noqa: E402
 
 
 def build_image_wf(seed: int, label: str, quality: bool = False) -> dict:
@@ -143,34 +132,34 @@ def build_video_wf(seed: int, label: str, width: int = 864, height: int = 480, l
 
 def run_once(host: str, wf: dict, timeout_s: int = 900) -> dict:
     t0 = time.monotonic()
+    pid: str | None = None
     try:
-        pid = post_json(host, "/prompt", {"prompt": wf, "client_id": "b65bench"})["prompt_id"]
-    except urllib.error.HTTPError as e:
-        body = e.read().decode("utf-8", errors="replace")[:2000]
-        return {"ok": False, "error": f"HTTP {e.code}: {body}"}
+        pid = comfy_client.submit_prompt(host, wf, client_id="b65bench", timeout=120)
+        hist = comfy_client.poll_history(
+            host,
+            pid,
+            timeout_s=timeout_s,
+            poll_interval=1.0,
+            request_timeout=60.0,
+            start_time=t0,
+        )
+    except comfy_client.ComfyClientError as exc:
+        result: dict = {"ok": False, "error": exc.message}
+        if pid is not None:
+            result["prompt_id"] = pid
+        return result
 
-    while True:
-        if time.monotonic() - t0 > timeout_s:
-            return {"ok": False, "error": f"timeout after {timeout_s}s", "prompt_id": pid}
-        hist = get_json(host, f"/history/{pid}").get(pid)
-        if hist:
-            st = hist.get("status", {})
-            sstr = st.get("status_str")
-            if sstr in ("success", "error"):
-                wall_s = time.monotonic() - t0
-                msgs = {m[0]: m[1].get("timestamp") for m in st.get("messages", []) if isinstance(m, list) and len(m) == 2}
-                exec_s = None
-                if "execution_start" in msgs and "execution_success" in msgs:
-                    exec_s = (msgs["execution_success"] - msgs["execution_start"]) / 1000.0
-                return {
-                    "ok": sstr == "success",
-                    "prompt_id": pid,
-                    "wall_s": round(wall_s, 3),
-                    "exec_s": round(exec_s, 3) if exec_s is not None else round(wall_s, 3),
-                    "status": sstr,
-                    "error": None if sstr == "success" else str(st.get("messages", []))[:1000],
-                }
-        time.sleep(1.0)
+    wall_s = time.monotonic() - t0
+    info = comfy_client.extract_execution_info(hist)
+    sstr = info.status_str
+    return {
+        "ok": sstr == "success",
+        "prompt_id": pid,
+        "wall_s": round(wall_s, 3),
+        "exec_s": round(info.server_s, 3) if info.server_s is not None else round(wall_s, 3),
+        "status": sstr,
+        "error": None if sstr == "success" else (str(info.raw_messages)[:1000] if info.raw_messages else info.format_error(max_msg_len=1000)),
+    }
 
 
 def main() -> int:
