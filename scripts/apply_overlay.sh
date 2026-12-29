@@ -11,7 +11,7 @@ REPO_ROOT="$(cd "$SCRIPT_DIR/.." && pwd)"
 OVERLAY_DIR="$REPO_ROOT/overlays/ComfyUI-OmniXPU"
 BACKUP_ROOT="$REPO_ROOT/backups"
 
-TARGET_COMFY="${COMFYUI_ROOT:-/ai/comfyui/ComfyUI}"
+TARGET_COMFY="${COMFYUI_ROOT:-${COMFY_DIR:-}}"
 DRY_RUN=0
 ROLLBACK_DIR=""
 
@@ -22,7 +22,7 @@ Usage:
   $(basename "$0") [--target <ComfyUI-dir>] --rollback <backup-dir>
 
 Options:
-  --target <dir>     Target ComfyUI root (default: /ai/comfyui/ComfyUI)
+  --target <dir>     Target ComfyUI root (default: \$COMFYUI_ROOT, \$COMFY_DIR, or auto-detected local ComfyUI dir)
   --dry-run          Print what would change without modifying any files
   --rollback <dir>   Restore ComfyUI-OmniXPU files from a previous backup directory
 EOF
@@ -38,8 +38,31 @@ while [[ $# -gt 0 ]]; do
   esac
 done
 
+if [[ -z "$TARGET_COMFY" ]]; then
+  for candidate in "$PWD/ComfyUI" "$REPO_ROOT/../ComfyUI" "$HOME/ComfyUI"; do
+    if [[ -d "$candidate/custom_nodes/ComfyUI-OmniXPU" ]]; then
+      TARGET_COMFY="$candidate"
+      break
+    fi
+  done
+fi
+if [[ -z "$TARGET_COMFY" ]]; then
+  for candidate in "$PWD/ComfyUI" "$REPO_ROOT/../ComfyUI" "$HOME/ComfyUI"; do
+    if [[ -d "$candidate" ]]; then
+      TARGET_COMFY="$candidate"
+      break
+    fi
+  done
+fi
+
+if [[ -z "$TARGET_COMFY" || ! -d "$TARGET_COMFY" ]]; then
+  echo "ERROR: Target ComfyUI directory not found${TARGET_COMFY:+: $TARGET_COMFY}." >&2
+  echo "Pass --target <ComfyUI-dir> or set COMFYUI_ROOT / COMFY_DIR." >&2
+  exit 1
+fi
+
 DEST_OMNI="$TARGET_COMFY/custom_nodes/ComfyUI-OmniXPU"
-require_dir "$DEST_OMNI" "Target ComfyUI-OmniXPU ($DEST_OMNI)"
+require_dir "$DEST_OMNI" "Target ComfyUI-OmniXPU ($DEST_OMNI) — pass --target <ComfyUI-dir> or set COMFYUI_ROOT / COMFY_DIR"
 
 if [[ -n "$ROLLBACK_DIR" ]]; then
   require_dir "$ROLLBACK_DIR" "Backup dir ($ROLLBACK_DIR)"

@@ -8,7 +8,7 @@
 #   - Local Arc Pro B65 binding (OMNI_XPU_B65_AS) + torch 2.15/2.16 C++20 support
 #
 # Targets bmg-g21 explicitly (NEVER bmg-g31, which is Arc Pro B70).
-# Outputs wheel into dist/ without touching /ai/comfyui/venv!
+# Outputs wheel into dist/ without modifying the target venv!
 set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -18,8 +18,9 @@ source "$SCRIPT_DIR/lib/common.sh"
 REPO_ROOT="$(cd "$SCRIPT_DIR/.." && pwd)"
 WORK_DIR="$REPO_ROOT/work"
 DIST_DIR="$REPO_ROOT/dist"
-PYTHON_BIN="${PYTHON_BIN:-/ai/comfyui/venv/bin/python}"
-ONEAPI_SETVARS="${ONEAPI_SETVARS:-/opt/intel/oneapi/setvars.sh}"
+PYTHON_BIN="${PYTHON_BIN:-}"
+ONEAPI_ROOT="${ONEAPI_ROOT:-}"
+ONEAPI_SETVARS="${ONEAPI_SETVARS:-}"
 ONEAPI_VER="${ONEAPI_VER:-2026.2}"
 OCLOC_DEVICE="${OMNI_XPU_OCLOC_DEVICE:-bmg-g21}"
 JOBS="${MAX_JOBS:-16}"
@@ -35,7 +36,7 @@ FORCE_G31=0
 usage() {
   cat <<EOF
 Usage: $(basename "$0") [options]
-  --python <bin>          Python binary of target venv (default: /ai/comfyui/venv/bin/python)
+  --python <bin>          Python binary of target venv (default: \$PYTHON_BIN, \$VIRTUAL_ENV/bin/python, or python3)
   --src <dir>             Existing omni_xpu_kernel source dir (default: clone pinned b70-xpu rev)
   --b70-rev <sha>         40-char commit SHA for igerry/comfyui-b70-xpu (default: $B70_REV)
   --sycl-tla <dir>        Existing intel/sycl-tla checkout (default: clone pinned rev)
@@ -66,6 +67,55 @@ done
 if [[ "$OCLOC_DEVICE" == "bmg-g31" && "$FORCE_G31" -ne 1 ]]; then
   echo "ERROR: refusing OMNI_XPU_OCLOC_DEVICE=bmg-g31 (Arc Pro B70). Arc Pro B65 is bmg-g21." >&2
   echo "Pass --force-g31 only if you intentionally target B70." >&2
+  exit 1
+fi
+
+if [[ -z "$PYTHON_BIN" && -n "${VIRTUAL_ENV:-}" ]]; then
+  for candidate in "$VIRTUAL_ENV/bin/python" "$VIRTUAL_ENV/bin/python3"; do
+    if [[ -x "$candidate" ]]; then
+      PYTHON_BIN="$candidate"
+      break
+    fi
+  done
+fi
+if [[ -z "$PYTHON_BIN" ]]; then
+  PYTHON_BIN="$(command -v python3 2>/dev/null || true)"
+fi
+if [[ -n "$PYTHON_BIN" ]]; then
+  if [[ "$PYTHON_BIN" == */* ]]; then
+    if [[ ! -x "$PYTHON_BIN" || -d "$PYTHON_BIN" ]]; then
+      echo "ERROR: Python binary not found or not executable: $PYTHON_BIN" >&2
+      echo "Pass --python <bin>, set PYTHON_BIN, activate VIRTUAL_ENV, or ensure python3 is in PATH." >&2
+      exit 1
+    fi
+  else
+    RESOLVED_PY="$(command -v "$PYTHON_BIN" 2>/dev/null || true)"
+    if [[ -z "$RESOLVED_PY" ]]; then
+      echo "ERROR: Python binary '$PYTHON_BIN' not found in PATH." >&2
+      echo "Pass --python <bin>, set PYTHON_BIN, activate VIRTUAL_ENV, or ensure python3 is in PATH." >&2
+      exit 1
+    fi
+    PYTHON_BIN="$RESOLVED_PY"
+  fi
+else
+  echo "ERROR: Could not locate a Python binary." >&2
+  echo "Pass --python <bin>, set PYTHON_BIN, activate VIRTUAL_ENV, or ensure python3 is in PATH." >&2
+  exit 1
+fi
+
+if [[ -z "$ONEAPI_ROOT" ]]; then
+  if [[ -n "$ONEAPI_SETVARS" ]]; then
+    ONEAPI_ROOT="$(dirname "$ONEAPI_SETVARS")"
+  else
+    ONEAPI_ROOT="/opt/intel/oneapi"
+  fi
+fi
+ONEAPI_SETVARS="${ONEAPI_SETVARS:-$ONEAPI_ROOT/setvars.sh}"
+ONEAPI_COMPILER_VARS="$ONEAPI_ROOT/compiler/$ONEAPI_VER/env/vars.sh"
+
+if [[ ! -f "$ONEAPI_SETVARS" ]]; then
+  echo "ERROR: oneAPI setvars.sh not found: $ONEAPI_SETVARS" >&2
+  echo "Set ONEAPI_ROOT (e.g. ONEAPI_ROOT=/path/to/oneapi) or ONEAPI_SETVARS=/path/to/setvars.sh." >&2
   exit 1
 fi
 
@@ -156,9 +206,9 @@ VENV_LIB="$(dirname "$(dirname "$PYTHON_BIN")")/lib"
 set +u
 # shellcheck disable=SC1090
 source "$ONEAPI_SETVARS" --force --config=/dev/null 2>/dev/null || source "$ONEAPI_SETVARS" --force
-if [[ -f "/opt/intel/oneapi/compiler/$ONEAPI_VER/env/vars.sh" ]]; then
+if [[ -f "$ONEAPI_COMPILER_VARS" ]]; then
   # shellcheck disable=SC1090
-  source "/opt/intel/oneapi/compiler/$ONEAPI_VER/env/vars.sh" --force
+  source "$ONEAPI_COMPILER_VARS" --force
 fi
 export LD_LIBRARY_PATH="${VENV_LIB}:${LD_LIBRARY_PATH:-}"
 set -u
@@ -183,7 +233,7 @@ require_cmd icpx ocloc
 icpx --version | head -1
 
 echo
-echo "Building wheel (isolated; does NOT touch /ai/comfyui/venv)..."
+echo "Building wheel (isolated; does NOT modify the target venv)..."
 (
   cd "$SRC_DIR"
   CODEBUDDY_SAFE_DELETE_ENABLED=0 "$PYTHON_BIN" -m pip wheel . --no-build-isolation --no-deps --wheel-dir "$DIST_DIR"
