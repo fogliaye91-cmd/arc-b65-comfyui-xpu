@@ -82,8 +82,10 @@ export LD_LIBRARY_PATH="$VENV_DIR/lib:$VENV_DIR/lib/omni-native"
 set -a && source ./env/b65-xpu.env && set +a
 
 cd "$COMFY_DIR"
-"$VENV_DIR/bin/python" main.py --listen 0.0.0.0 --port 8188
+"$VENV_DIR/bin/python" main.py --listen 127.0.0.1 --port 8188
 ```
+
+> **Note:** ComfyUI has no built-in authentication. For remote access (e.g., on a headless GPU server), use SSH port forwarding (`ssh -L 8188:127.0.0.1:8188 <host>`) or an authenticated reverse proxy instead of binding to `0.0.0.0`.
 
 For `systemd`, add a drop-in to your service unit:
 
