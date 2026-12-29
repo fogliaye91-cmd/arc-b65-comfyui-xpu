@@ -3,7 +3,48 @@
 # before Run 1 (cold) and a second Run 2 (warm, different seed) on the same server.
 set -euo pipefail
 
-STAGE="${1:?usage: run_ab_suite.sh <stage> [env-file]}"
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+# shellcheck source=lib/common.sh disable=SC1091
+source "$SCRIPT_DIR/lib/common.sh"
+
+usage() {
+  cat <<EOF
+Usage: $(basename "$0") <stage> [env-file]
+
+Runs 3 modalities (image, music, video), each with a fresh server restart
+before Run 1 (cold) and a second Run 2 (warm, different seed) on the same server.
+
+Arguments:
+  <stage>       Benchmark stage label (required)
+  [env-file]    Optional environment file sourced before launching ComfyUI
+
+Environment overrides:
+  BENCH_MODE    Benchmark mode (default: speed)
+  BENCH_PORT    ComfyUI server port (default: 8299)
+  BENCH_CARD    ZE_AFFINITY_MASK card index (default: 0)
+  COMFY_DIR     ComfyUI directory (default: /ai/comfyui/ComfyUI)
+  BENCH_PYTHON  Python executable (default: /ai/comfyui/venv/bin/python)
+EOF
+}
+
+case "${1:-}" in
+  -h|--help)
+    usage
+    exit 0
+    ;;
+  "")
+    usage_error "Missing required <stage> argument"
+    ;;
+  -*)
+    usage_error "Unknown option: $1"
+    ;;
+esac
+
+if [[ $# -gt 2 ]]; then
+  usage_error "Unexpected extra arguments: ${*:3}"
+fi
+
+STAGE="$1"
 ENV_FILE="${2:-}"
 MODE="${BENCH_MODE:-speed}"
 PORT="${BENCH_PORT:-8299}"
@@ -12,27 +53,39 @@ COMFY_DIR="${COMFY_DIR:-/ai/comfyui/ComfyUI}"
 REPO="/mnt/ext/arc-b65-comfyui-xpu"
 OUT_JSON="$REPO/work/bench-${STAGE}.jsonl"
 LOG_DIR="$REPO/logs"
-mkdir -p "$REPO/work" "$LOG_DIR"
-rm -f "$OUT_JSON"
 
 HOST="http://127.0.0.1:$PORT"
 PY="${BENCH_PYTHON:-/ai/comfyui/venv/bin/python}"
+
+require_cmd pgrep curl
+require_executable "$PY"
+require_dir "$COMFY_DIR"
+require_file "$COMFY_DIR/main.py"
+if [[ -n "$ENV_FILE" ]]; then
+  require_file "$ENV_FILE"
+fi
+
+mkdir -p "$REPO/work" "$LOG_DIR"
+rm -f "$OUT_JSON"
+
 BASE_DIR_ARG=()
 if [[ "$COMFY_DIR" != "/ai/comfyui/ComfyUI" ]]; then
   BASE_DIR_ARG=(--base-directory "$COMFY_DIR")
 fi
 
 stop_server() {
-  local pids
-  pids="$(pgrep -f "main.py.*--port $PORT" || true)"
-  if [[ -n "$pids" ]]; then
-    kill $pids 2>/dev/null || true
+  local -a pids=()
+  mapfile -t pids < <(pgrep -f "main.py.*--port $PORT" || true)
+  if [[ ${#pids[@]} -gt 0 ]]; then
+    kill "${pids[@]}" 2>/dev/null || true
     for _ in $(seq 1 20); do
       pgrep -f "main.py.*--port $PORT" >/dev/null || break
       sleep 1
     done
-    pids="$(pgrep -f "main.py.*--port $PORT" || true)"
-    if [[ -n "$pids" ]]; then kill -9 $pids 2>/dev/null || true; fi
+    mapfile -t pids < <(pgrep -f "main.py.*--port $PORT" || true)
+    if [[ ${#pids[@]} -gt 0 ]]; then
+      kill -9 "${pids[@]}" 2>/dev/null || true
+    fi
   fi
 }
 
