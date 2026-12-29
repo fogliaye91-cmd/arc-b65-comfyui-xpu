@@ -5,9 +5,14 @@ kernel last-dim slices of transposed views of the qkv buffer, then rebuilds q an
 torch.cat. On XPU every one of those is a strided pass: at batch 58 x 690 tokens the step costs
 8.0 ms of a 46 ms layer (rope on strided slices 4.1 ms, the two cats 3.8 ms) where the rotation
 itself is 0.95 ms on dense input.
-Here q and k get one dense copy each, the rotary half is rotated from a dense slice and written
-back through a (..., 2, 32) view. Same kernel, same values: bitwise equal to the stock result.
-Measured 8.0 -> 4.9 ms for the step, 12.4 -> 9.1 ms including the attention that follows.
+Here q and k are viewed as (batch, heads, length, 2, rotary_dims) slices of qkv, uninitialized
+q_out/k_out buffers receive only the non-rotary halves at index 1, and fresh dense rotary halves
+are rotated in-place with apply_rope_split_half_ (falling back to out-of-place
+apply_rope_split_half when unavailable or on grad-enabled inputs) before being written into
+index 0. Same kernel, same values: bitwise equal to the stock result.
+Compared to the earlier full-copy + out-of-place RoPE path (8.0 -> 4.9 ms for the step, 6 buffers
+/ 655.69 MB allocated, 1,639.22 MB HBM traffic at 58 x 690 x 32 x 64 bf16), this drops to 4
+buffers / 491.77 MB allocated and 1,311.38 MB HBM traffic per layer call.
 
 Applies when not training, on XPU, and rotary_dims is exactly half the head width (the only
 configuration the model ships with); anything else takes the stock forward.
@@ -39,6 +44,7 @@ def apply():
     if os.environ.get("OMNIXPU_MUSIC3_ROPE", "1") == "0":
         return False, "disabled by OMNIXPU_MUSIC3_ROPE=0"
     try:
+        import torch
         import comfy.ldm.minimax_music.dit as m3
         import comfy.model_management
         import comfy.quant_ops
@@ -49,6 +55,7 @@ def apply():
             return False, f"minimax_music.dit has no {name}"
 
     _orig_forward = m3.Attention.forward
+    _apply_rope_inplace = getattr(comfy.quant_ops.ck, "apply_rope_split_half_", None)
     stats = _COUNTS
     stats.update(dense=0, fallback=0)
 
@@ -61,15 +68,25 @@ def apply():
             _note("training" if comfy.model_management.in_training else "not_xpu" if x.device.type != "xpu" else "rotary_dims")
             return _orig_forward(self, x, rotation_matrix)
         q, k, v = self.to_qkv(x).chunk(3, dim=-1)
-        q = q.reshape(batch, length, heads, dim).transpose(1, 2).contiguous().view(batch, heads, length, 2, rotary_dims)
-        k = k.reshape(batch, length, heads, dim).transpose(1, 2).contiguous().view(batch, heads, length, 2, rotary_dims)
+        q_view = q.reshape(batch, length, heads, 2, rotary_dims).transpose(1, 2)
+        k_view = k.reshape(batch, length, heads, 2, rotary_dims).transpose(1, 2)
         v = v.reshape(batch, length, heads, dim).transpose(1, 2)
-        rotated_q, rotated_k = comfy.quant_ops.ck.apply_rope_split_half(
-            q[..., 0, :].contiguous(), k[..., 0, :].contiguous(), rotation_matrix)
-        q[..., 0, :] = rotated_q
-        k[..., 0, :] = rotated_k
-        del rotated_q, rotated_k
-        q, k = q.view(batch, heads, length, dim), k.view(batch, heads, length, dim)
+        q_out = torch.empty((batch, heads, length, 2, rotary_dims), dtype=q.dtype, device=q.device)
+        k_out = torch.empty((batch, heads, length, 2, rotary_dims), dtype=k.dtype, device=k.device)
+        q_out[..., 1, :] = q_view[..., 1, :]
+        k_out[..., 1, :] = k_view[..., 1, :]
+        q_rot = q_view[..., 0, :].clone(memory_format=torch.contiguous_format)
+        k_rot = k_view[..., 0, :].clone(memory_format=torch.contiguous_format)
+        if _apply_rope_inplace is not None and not (
+            q_rot.requires_grad or k_rot.requires_grad or rotation_matrix.requires_grad
+        ):
+            q_rot, k_rot = _apply_rope_inplace(q_rot, k_rot, rotation_matrix)
+        else:
+            q_rot, k_rot = comfy.quant_ops.ck.apply_rope_split_half(q_rot, k_rot, rotation_matrix)
+        q_out[..., 0, :] = q_rot
+        k_out[..., 0, :] = k_rot
+        del q_rot, k_rot
+        q, k = q_out.view(batch, heads, length, dim), k_out.view(batch, heads, length, dim)
         attention = m3.optimized_attention_for_device(q.device)
         q, k, v = m3.AttentionTensorContainer(q), m3.AttentionTensorContainer(k), m3.AttentionTensorContainer(v)
         out = attention(q, k, v, heads, skip_reshape=True, preferred_attention=self.comfy_attention)
