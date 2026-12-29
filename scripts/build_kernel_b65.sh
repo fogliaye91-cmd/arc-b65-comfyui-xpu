@@ -21,8 +21,9 @@ ONEAPI_VER="${ONEAPI_VER:-2026.2}"
 OCLOC_DEVICE="${OMNI_XPU_OCLOC_DEVICE:-bmg-g21}"
 JOBS="${MAX_JOBS:-16}"
 B70_REPO="${B70_REPO:-https://github.com/igerry/comfyui-b70-xpu.git}"
+B70_REV="${B70_REV:-9d9a0215053a5b6a52722c79139c6bd472d4b369}"
 SYCL_TLA_REPO="${SYCL_TLA_REPO:-https://github.com/intel/sycl-tla.git}"
-SYCL_TLA_REV="2fc09973bfdf15755090fcb0e3b6ad236408a992"
+SYCL_TLA_REV="${SYCL_TLA_REV:-2fc09973bfdf15755090fcb0e3b6ad236408a992}"
 SKIP_SYCL_TLA_PATCH=0
 SRC_DIR=""
 SYCL_TLA_DIR=""
@@ -32,6 +33,7 @@ while [[ $# -gt 0 ]]; do
   case "$1" in
     --python)              PYTHON_BIN="$2"; shift 2 ;;
     --src)                 SRC_DIR="$2"; shift 2 ;;
+    --b70-rev)             B70_REV="$2"; shift 2 ;;
     --sycl-tla)            SYCL_TLA_DIR="$2"; shift 2 ;;
     --skip-sycl-tla-patch) SKIP_SYCL_TLA_PATCH=1; shift ;;
     --jobs)                JOBS="$2"; shift 2 ;;
@@ -42,7 +44,8 @@ while [[ $# -gt 0 ]]; do
       cat <<EOF
 Usage: $(basename "$0") [options]
   --python <bin>          Python binary of target venv (default: \$PYTHON_BIN, \$VIRTUAL_ENV/bin/python, or python3)
-  --src <dir>             Existing omni_xpu_kernel source dir (default: clone b70-xpu)
+  --src <dir>             Existing omni_xpu_kernel source dir (default: clone pinned b70-xpu rev)
+  --b70-rev <sha>         40-char commit SHA for igerry/comfyui-b70-xpu (default: $B70_REV)
   --sycl-tla <dir>        Existing intel/sycl-tla checkout (default: clone pinned rev)
   --skip-sycl-tla-patch   Do not apply sycl-tla-fmha-b70.patch
   --jobs N                Parallel build jobs (default: 16)
@@ -113,10 +116,30 @@ fi
 mkdir -p "$WORK_DIR" "$DIST_DIR"
 
 if [[ -z "$SRC_DIR" ]]; then
+  if [[ ! "$B70_REV" =~ ^[0-9a-f]{40}$ ]]; then
+    echo "ERROR: B70_REV must be a full 40-character lowercase hex commit SHA (got: '$B70_REV')" >&2
+    exit 1
+  fi
   B70_CLONE="$WORK_DIR/b70-xpu-src"
   if [[ ! -d "$B70_CLONE/.git" ]]; then
-    echo "Cloning igerry/comfyui-b70-xpu (shallow) into $B70_CLONE ..."
-    git clone --depth 1 "$B70_REPO" "$B70_CLONE"
+    rm -rf "$B70_CLONE"
+    echo "Initializing igerry/comfyui-b70-xpu checkout in $B70_CLONE ..."
+    git init "$B70_CLONE"
+    git -C "$B70_CLONE" remote add origin "$B70_REPO"
+  else
+    git -C "$B70_CLONE" remote set-url origin "$B70_REPO" 2>/dev/null || \
+      git -C "$B70_CLONE" remote add origin "$B70_REPO"
+  fi
+  echo "Fetching igerry/comfyui-b70-xpu at $B70_REV ..."
+  if ! git -C "$B70_CLONE" fetch --depth 1 origin "$B70_REV"; then
+    git -C "$B70_CLONE" fetch origin
+  fi
+  git -C "$B70_CLONE" checkout -f --detach "$B70_REV"
+  git -C "$B70_CLONE" clean -fdx
+  ACTUAL_B70_REV="$(git -C "$B70_CLONE" rev-parse HEAD)"
+  if [[ "$ACTUAL_B70_REV" != "$B70_REV" ]]; then
+    echo "ERROR: $B70_CLONE HEAD ($ACTUAL_B70_REV) does not match expected B70_REV ($B70_REV)" >&2
+    exit 1
   fi
   SRC_DIR="$WORK_DIR/omni_xpu_kernel-b65"
   rm -rf "$SRC_DIR"
@@ -124,12 +147,28 @@ if [[ -z "$SRC_DIR" ]]; then
 fi
 
 if [[ -z "$SYCL_TLA_DIR" ]]; then
+  if [[ ! "$SYCL_TLA_REV" =~ ^[0-9a-f]{40}$ ]]; then
+    echo "ERROR: SYCL_TLA_REV must be a full 40-character lowercase hex commit SHA (got: '$SYCL_TLA_REV')" >&2
+    exit 1
+  fi
   SYCL_TLA_DIR="$WORK_DIR/sycl-tla"
   if [[ ! -d "$SYCL_TLA_DIR/.git" ]]; then
+    rm -rf "$SYCL_TLA_DIR"
     echo "Cloning intel/sycl-tla into $SYCL_TLA_DIR ..."
     git clone "$SYCL_TLA_REPO" "$SYCL_TLA_DIR"
+  else
+    git -C "$SYCL_TLA_DIR" remote set-url origin "$SYCL_TLA_REPO" 2>/dev/null || \
+      git -C "$SYCL_TLA_DIR" remote add origin "$SYCL_TLA_REPO"
+    if ! git -C "$SYCL_TLA_DIR" cat-file -e "${SYCL_TLA_REV}^{commit}" 2>/dev/null; then
+      git -C "$SYCL_TLA_DIR" fetch origin
+    fi
   fi
-  git -C "$SYCL_TLA_DIR" checkout -f "$SYCL_TLA_REV"
+  git -C "$SYCL_TLA_DIR" checkout -f --detach "$SYCL_TLA_REV"
+  ACTUAL_SYCL_TLA_REV="$(git -C "$SYCL_TLA_DIR" rev-parse HEAD)"
+  if [[ "$ACTUAL_SYCL_TLA_REV" != "$SYCL_TLA_REV" ]]; then
+    echo "ERROR: $SYCL_TLA_DIR HEAD ($ACTUAL_SYCL_TLA_REV) does not match expected SYCL_TLA_REV ($SYCL_TLA_REV)" >&2
+    exit 1
+  fi
 fi
 
 if [[ "$SKIP_SYCL_TLA_PATCH" -eq 0 ]]; then

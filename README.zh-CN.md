@@ -78,8 +78,10 @@ export LD_LIBRARY_PATH="$VENV_DIR/lib:$VENV_DIR/lib/omni-native"
 set -a && source ./env/b65-xpu.env && set +a
 
 cd "$COMFY_DIR"
-"$VENV_DIR/bin/python" main.py --listen 0.0.0.0 --port 8188
+"$VENV_DIR/bin/python" main.py --listen 127.0.0.1 --port 8188
 ```
+
+> **提示：** ComfyUI 没有内置身份认证。如需远程访问（例如无头 GPU 服务器），请使用 SSH 端口转发（`ssh -L 8188:127.0.0.1:8188 <host>`）或带身份认证的反向代理，而不是直接绑定到 `0.0.0.0`。
 
 使用 `systemd` 时，在服务 drop-in 中加入：
 
