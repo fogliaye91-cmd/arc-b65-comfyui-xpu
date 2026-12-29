@@ -1,7 +1,9 @@
-<svg xmlns="http://www.w3.org/2000/svg" width="880" height="500" viewBox="0 0 880 500" role="img" aria-label="Intel Arc Pro B65 · ComfyUI Generation Time (200 W)">
+<svg xmlns="http://www.w3.org/2000/svg" lang="en" width="880" height="500" viewBox="0 0 880 500" role="img" aria-labelledby="chart-title chart-desc">
+<title id="chart-title">Intel Arc Pro B65 · ComfyUI Generation Time (200 W)</title>
+<desc id="chart-desc">Horizontal bar chart comparing cold and warm ComfyUI generation times in seconds on Intel Arc Pro B65 (200 W). Speed Tier: Qwen-Image 2.1 Turbo 1 image 29.5 s cold / 5.5 s warm; YuE2 3B 30 s song 52.1 s cold / 44.3 s warm; MiniMax H3 2.7 s video+audio 108.5 s cold / 39.9 s warm. Quality Tier: Qwen-Image 2.1 1 HD image 47.0 s cold / 24.2 s warm; YuE2 3B 60 s song 78.0 s warm; MiniMax H3 5.2 s video+audio 193.4 s cold / 157.8 s warm.</desc>
 <defs>
   <linearGradient id="gCold" x1="0" y1="0" x2="1" y2="0"><stop offset="0%" stop-color="#3b82f6"/><stop offset="100%" stop-color="#2563eb"/></linearGradient>
-  <linearGradient id="gWarm" x1="0" y1="0" x2="1" y2="0"><stop offset="0%" stop-color="#10b981"/><stop offset="100%" stop-color="#059669"/></linearGradient>
+  <linearGradient id="gWarm" x1="0" y1="0" x2="1" y2="0"><stop offset="0%" stop-color="#059669"/><stop offset="100%" stop-color="#047857"/></linearGradient>
 </defs>
 <rect x="0.5" y="0.5" width="879" height="499" rx="14" fill="#ffffff" stroke="#e5e7eb"/>
 <text x="28" y="38" font-family="ui-sans-serif,-apple-system,Segoe UI,Roboto,Helvetica,Arial,sans-serif" font-size="18" font-weight="700" fill="#111827">Intel Arc Pro B65 · ComfyUI Generation Time (200 W)</text>
@@ -13,15 +15,15 @@
 <text x="28" y="92" font-family="ui-sans-serif,-apple-system,Segoe UI,Roboto,Helvetica,Arial,sans-serif" font-size="13" font-weight="700" fill="#1f2937">Speed Tier</text>
 <line x1="28" y1="100" x2="852" y2="100" stroke="#f3f4f6" stroke-width="1"/>
 <line x1="296.0" y1="108" x2="296.0" y2="252" stroke="#e5e7eb" stroke-dasharray="3,3" stroke-width="1"/>
-<text x="296.0" y="266" text-anchor="middle" font-family="ui-sans-serif,-apple-system,Segoe UI,Roboto,Helvetica,Arial,sans-serif" font-size="10.5" fill="#9ca3af">0 s</text>
+<text x="296.0" y="266" text-anchor="middle" font-family="ui-sans-serif,-apple-system,Segoe UI,Roboto,Helvetica,Arial,sans-serif" font-size="10.5" fill="#6b7280">0 s</text>
 <line x1="404.8" y1="108" x2="404.8" y2="252" stroke="#e5e7eb" stroke-dasharray="3,3" stroke-width="1"/>
-<text x="404.8" y="266" text-anchor="middle" font-family="ui-sans-serif,-apple-system,Segoe UI,Roboto,Helvetica,Arial,sans-serif" font-size="10.5" fill="#9ca3af">30 s</text>
+<text x="404.8" y="266" text-anchor="middle" font-family="ui-sans-serif,-apple-system,Segoe UI,Roboto,Helvetica,Arial,sans-serif" font-size="10.5" fill="#6b7280">30 s</text>
 <line x1="513.5" y1="108" x2="513.5" y2="252" stroke="#e5e7eb" stroke-dasharray="3,3" stroke-width="1"/>
-<text x="513.5" y="266" text-anchor="middle" font-family="ui-sans-serif,-apple-system,Segoe UI,Roboto,Helvetica,Arial,sans-serif" font-size="10.5" fill="#9ca3af">60 s</text>
+<text x="513.5" y="266" text-anchor="middle" font-family="ui-sans-serif,-apple-system,Segoe UI,Roboto,Helvetica,Arial,sans-serif" font-size="10.5" fill="#6b7280">60 s</text>
 <line x1="622.2" y1="108" x2="622.2" y2="252" stroke="#e5e7eb" stroke-dasharray="3,3" stroke-width="1"/>
-<text x="622.2" y="266" text-anchor="middle" font-family="ui-sans-serif,-apple-system,Segoe UI,Roboto,Helvetica,Arial,sans-serif" font-size="10.5" fill="#9ca3af">90 s</text>
+<text x="622.2" y="266" text-anchor="middle" font-family="ui-sans-serif,-apple-system,Segoe UI,Roboto,Helvetica,Arial,sans-serif" font-size="10.5" fill="#6b7280">90 s</text>
 <line x1="731.0" y1="108" x2="731.0" y2="252" stroke="#e5e7eb" stroke-dasharray="3,3" stroke-width="1"/>
-<text x="731.0" y="266" text-anchor="middle" font-family="ui-sans-serif,-apple-system,Segoe UI,Roboto,Helvetica,Arial,sans-serif" font-size="10.5" fill="#9ca3af">120 s</text>
+<text x="731.0" y="266" text-anchor="middle" font-family="ui-sans-serif,-apple-system,Segoe UI,Roboto,Helvetica,Arial,sans-serif" font-size="10.5" fill="#6b7280">120 s</text>
 <text x="28" y="128" font-family="ui-sans-serif,-apple-system,Segoe UI,Roboto,Helvetica,Arial,sans-serif" font-size="12.5" font-weight="600" fill="#111827">1 image · Qwen-Image 2.1 Turbo</text>
 <text x="28" y="144" font-family="ui-sans-serif,-apple-system,Segoe UI,Roboto,Helvetica,Arial,sans-serif" font-size="11" fill="#6b7280">1344×768 · 8 steps · INT8</text>
 <rect x="296" y="115" width="106.9" height="15" rx="4" fill="url(#gCold)"/>
@@ -43,17 +45,17 @@
 <text x="28" y="278" font-family="ui-sans-serif,-apple-system,Segoe UI,Roboto,Helvetica,Arial,sans-serif" font-size="13" font-weight="700" fill="#1f2937">Quality Tier</text>
 <line x1="28" y1="286" x2="852" y2="286" stroke="#f3f4f6" stroke-width="1"/>
 <line x1="296.0" y1="294" x2="296.0" y2="438" stroke="#e5e7eb" stroke-dasharray="3,3" stroke-width="1"/>
-<text x="296.0" y="452" text-anchor="middle" font-family="ui-sans-serif,-apple-system,Segoe UI,Roboto,Helvetica,Arial,sans-serif" font-size="10.5" fill="#9ca3af">0 s</text>
+<text x="296.0" y="452" text-anchor="middle" font-family="ui-sans-serif,-apple-system,Segoe UI,Roboto,Helvetica,Arial,sans-serif" font-size="10.5" fill="#6b7280">0 s</text>
 <line x1="383.0" y1="294" x2="383.0" y2="438" stroke="#e5e7eb" stroke-dasharray="3,3" stroke-width="1"/>
-<text x="383.0" y="452" text-anchor="middle" font-family="ui-sans-serif,-apple-system,Segoe UI,Roboto,Helvetica,Arial,sans-serif" font-size="10.5" fill="#9ca3af">60 s</text>
+<text x="383.0" y="452" text-anchor="middle" font-family="ui-sans-serif,-apple-system,Segoe UI,Roboto,Helvetica,Arial,sans-serif" font-size="10.5" fill="#6b7280">60 s</text>
 <line x1="470.0" y1="294" x2="470.0" y2="438" stroke="#e5e7eb" stroke-dasharray="3,3" stroke-width="1"/>
-<text x="470.0" y="452" text-anchor="middle" font-family="ui-sans-serif,-apple-system,Segoe UI,Roboto,Helvetica,Arial,sans-serif" font-size="10.5" fill="#9ca3af">120 s</text>
+<text x="470.0" y="452" text-anchor="middle" font-family="ui-sans-serif,-apple-system,Segoe UI,Roboto,Helvetica,Arial,sans-serif" font-size="10.5" fill="#6b7280">120 s</text>
 <line x1="557.0" y1="294" x2="557.0" y2="438" stroke="#e5e7eb" stroke-dasharray="3,3" stroke-width="1"/>
-<text x="557.0" y="452" text-anchor="middle" font-family="ui-sans-serif,-apple-system,Segoe UI,Roboto,Helvetica,Arial,sans-serif" font-size="10.5" fill="#9ca3af">180 s</text>
+<text x="557.0" y="452" text-anchor="middle" font-family="ui-sans-serif,-apple-system,Segoe UI,Roboto,Helvetica,Arial,sans-serif" font-size="10.5" fill="#6b7280">180 s</text>
 <line x1="644.0" y1="294" x2="644.0" y2="438" stroke="#e5e7eb" stroke-dasharray="3,3" stroke-width="1"/>
-<text x="644.0" y="452" text-anchor="middle" font-family="ui-sans-serif,-apple-system,Segoe UI,Roboto,Helvetica,Arial,sans-serif" font-size="10.5" fill="#9ca3af">240 s</text>
+<text x="644.0" y="452" text-anchor="middle" font-family="ui-sans-serif,-apple-system,Segoe UI,Roboto,Helvetica,Arial,sans-serif" font-size="10.5" fill="#6b7280">240 s</text>
 <line x1="731.0" y1="294" x2="731.0" y2="438" stroke="#e5e7eb" stroke-dasharray="3,3" stroke-width="1"/>
-<text x="731.0" y="452" text-anchor="middle" font-family="ui-sans-serif,-apple-system,Segoe UI,Roboto,Helvetica,Arial,sans-serif" font-size="10.5" fill="#9ca3af">300 s</text>
+<text x="731.0" y="452" text-anchor="middle" font-family="ui-sans-serif,-apple-system,Segoe UI,Roboto,Helvetica,Arial,sans-serif" font-size="10.5" fill="#6b7280">300 s</text>
 <text x="28" y="314" font-family="ui-sans-serif,-apple-system,Segoe UI,Roboto,Helvetica,Arial,sans-serif" font-size="12.5" font-weight="600" fill="#111827">1 HD image · Qwen-Image 2.1</text>
 <text x="28" y="330" font-family="ui-sans-serif,-apple-system,Segoe UI,Roboto,Helvetica,Arial,sans-serif" font-size="11" fill="#6b7280">1536×1024 · 25 steps · 1.12 it/s</text>
 <rect x="296" y="301" width="68.2" height="15" rx="4" fill="url(#gCold)"/>
