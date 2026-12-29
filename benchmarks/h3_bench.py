@@ -12,15 +12,27 @@ env:   H3_PROMPT_SUFFIX=...  appended to the prompt. Change it between runs: Com
                              input, so a new seed alone skips the text encoder and the model swap.
        H3_VIDEO_VAE=fp16|int8_convrot   H3_IMAGE=<file in ComfyUI/input>
 """
-import json, os, sys, time, urllib.request, urllib.error
+import argparse, json, os, sys, time
 
-label  = sys.argv[1]
-seed   = int(sys.argv[2])
-steps  = int(sys.argv[3]) if len(sys.argv) > 3 else 6
-length = int(sys.argv[4]) if len(sys.argv) > 4 else 124
-W      = int(sys.argv[5]) if len(sys.argv) > 5 else 480
-H      = int(sys.argv[6]) if len(sys.argv) > 6 else 864
-HOST   = sys.argv[7] if len(sys.argv) > 7 else "http://127.0.0.1:8188"
+import comfy_client
+
+ap = argparse.ArgumentParser(description="H3 turbo 6-step ComfyUI benchmark.")
+ap.add_argument("label")
+ap.add_argument("seed", type=int)
+ap.add_argument("steps", nargs="?", type=int, default=6)
+ap.add_argument("length", nargs="?", type=int, default=124)
+ap.add_argument("w", nargs="?", type=int, default=480)
+ap.add_argument("h", nargs="?", type=int, default=864)
+ap.add_argument("host", nargs="?", default="http://127.0.0.1:8188")
+args = ap.parse_args()
+
+label  = args.label
+seed   = args.seed
+steps  = args.steps
+length = args.length
+W      = args.w
+H      = args.h
+HOST   = args.host
 
 VAE   = os.environ.get("H3_VIDEO_VAE", "fp16")          # fp16 | int8_convrot
 IMAGE = os.environ.get("H3_IMAGE", "cat.jpeg")          # first frame, a file in ComfyUI/input
@@ -64,32 +76,25 @@ wf = {
                    "format": "auto", "codec": "auto"}},
 }
 
-def post(path, body):
-    r = urllib.request.Request(HOST + path, data=json.dumps(body).encode(),
-                               headers={"Content-Type": "application/json"})
-    return urllib.request.urlopen(r, timeout=120).read()
-
-t_submit = time.time()
+t_submit = time.monotonic()
 try:
-    pid = json.loads(post("/prompt", {"prompt": wf, "client_id": "h3bench"}))["prompt_id"]
-except urllib.error.HTTPError as e:
-    print("SUBMIT FAILED", e.code, e.read().decode()[:2000]); sys.exit(1)
+    pid = comfy_client.submit_prompt(HOST, wf, client_id="h3bench", timeout=120)
+    h = comfy_client.poll_history(
+        HOST, pid, timeout_s=7200, poll_interval=3.0, request_timeout=60.0, start_time=t_submit
+    )
+except comfy_client.ComfyClientError as exc:
+    comfy_client.emit_json_error(
+        exc,
+        fields={"label": label, "seed": seed, "steps": steps, "len": length, "res": f"{W}x{H}"},
+    )
 
-while True:
-    h = json.loads(urllib.request.urlopen(HOST + "/history/" + pid, timeout=60).read()).get(pid)
-    if h and h["status"]["status_str"] in ("success", "error"):
-        break
-    if time.time() - t_submit > 7200:
-        print("TIMEOUT"); sys.exit(4)
-    time.sleep(3)
-
-st = h["status"]
-ts = {m[0]: m[1].get("timestamp") for m in st["messages"]}
-end = ts.get("execution_success") or ts.get("execution_error")
+info = comfy_client.extract_execution_info(h)
 # server-side timestamps: excludes client queue/poll jitter
-srv = round((end - ts["execution_start"]) / 1000, 1) if end and ts.get("execution_start") else None
-err = [m[1].get("exception_message", "")[:300] for m in st["messages"] if m[0] == "execution_error"]
-print(json.dumps({"label": label, "seed": seed, "status": st["status_str"],
-                  "server_s": srv, "wall_s": round(time.time() - t_submit, 1),
+srv = round(info.server_s, 1) if info.server_s is not None else None
+err = [m[:300] for m in info.error_messages]
+print(json.dumps({"label": label, "seed": seed, "status": info.status_str,
+                  "server_s": srv, "wall_s": round(time.monotonic() - t_submit, 1),
                   "steps": steps, "len": length, "res": f"{W}x{H}", "err": err},
                  ensure_ascii=False), flush=True)
+if info.is_error:
+    sys.exit(1)

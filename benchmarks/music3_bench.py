@@ -7,13 +7,23 @@ pruned bf16 checkpoint: its INT8 build is not faster on this card and changes th
 usage: music3_bench.py <label> <seed> [steps=30] [seconds=120] [host]
 env:   M3_DIT=fp16|int8_convrot   M3_TE_SEED=<int>
 """
-import json, os, sys, time, urllib.request, urllib.error
+import argparse, json, os, sys, time
 
-label = sys.argv[1]
-seed = int(sys.argv[2])
-steps = int(sys.argv[3]) if len(sys.argv) > 3 else 30
-seconds = float(sys.argv[4]) if len(sys.argv) > 4 else 120.0
-HOST = sys.argv[5] if len(sys.argv) > 5 else "http://127.0.0.1:8188"
+import comfy_client
+
+ap = argparse.ArgumentParser(description="MiniMax Music 3 ComfyUI benchmark.")
+ap.add_argument("label")
+ap.add_argument("seed", type=int)
+ap.add_argument("steps", nargs="?", type=int, default=30)
+ap.add_argument("seconds", nargs="?", type=float, default=120.0)
+ap.add_argument("host", nargs="?", default="http://127.0.0.1:8188")
+args = ap.parse_args()
+
+label = args.label
+seed = args.seed
+steps = args.steps
+seconds = args.seconds
+HOST = args.host
 DIT = os.environ.get("M3_DIT", "fp16")              # fp16 | int8_convrot
 TE_SEED = int(os.environ.get("M3_TE_SEED", "222"))  # change it to get a "new song": reruns the autoregressive token stage
 
@@ -45,30 +55,23 @@ wf = {
        "inputs": {"audio": ["8", 0], "filename_prefix": "bench/" + label}},
 }
 
-def post(path, body):
-    r = urllib.request.Request(HOST + path, data=json.dumps(body).encode(),
-                               headers={"Content-Type": "application/json"})
-    return urllib.request.urlopen(r, timeout=120).read()
-
-t0 = time.time()
+t0 = time.monotonic()
 try:
-    pid = json.loads(post("/prompt", {"prompt": wf, "client_id": "music3bench"}))["prompt_id"]
-except urllib.error.HTTPError as e:
-    print("SUBMIT FAILED", e.code, e.read().decode()[:2500]); sys.exit(1)
+    pid = comfy_client.submit_prompt(HOST, wf, client_id="music3bench", timeout=120)
+    h = comfy_client.poll_history(
+        HOST, pid, timeout_s=7200, poll_interval=5.0, request_timeout=60.0, start_time=t0
+    )
+except comfy_client.ComfyClientError as exc:
+    comfy_client.emit_json_error(
+        exc,
+        fields={"label": label, "seed": seed, "steps": steps, "seconds": seconds},
+    )
 
-while True:
-    h = json.loads(urllib.request.urlopen(HOST + "/history/" + pid, timeout=60).read()).get(pid)
-    if h and h["status"]["status_str"] in ("success", "error"):
-        break
-    if time.time() - t0 > 7200:
-        print("TIMEOUT"); sys.exit(4)
-    time.sleep(5)
-
-st = h["status"]
-ts = {m[0]: m[1].get("timestamp") for m in st["messages"]}
-end = ts.get("execution_success") or ts.get("execution_error")
-srv = round((end - ts["execution_start"]) / 1000, 1) if end and ts.get("execution_start") else None
-err = [m[1].get("exception_message", "")[:400] for m in st["messages"] if m[0] == "execution_error"]
+info = comfy_client.extract_execution_info(h)
+srv = round(info.server_s, 1) if info.server_s is not None else None
+err = [m[:400] for m in info.error_messages]
 out = [f.get("filename") for o in (h.get("outputs") or {}).values() for f in (o.get("audio") or [])]
-print(json.dumps({"label": label, "seed": seed, "status": st["status_str"], "server_s": srv,
-                  "steps": steps, "seconds": seconds, "files": out, "err": err}, ensure_ascii=False))
+print(json.dumps({"label": label, "seed": seed, "status": info.status_str, "server_s": srv,
+                  "steps": steps, "seconds": seconds, "files": out, "err": err}, ensure_ascii=False), flush=True)
+if info.is_error:
+    sys.exit(1)

@@ -20,27 +20,60 @@ Prompts and lyrics are read from the official template JSON (comfyui_workflow_te
 run with ComfyUI's Python, e.g. inside the image: python /llm/benchmarks/newmodels_bench.py ...).
 Prints one JSON line with the server-side time (execution_start -> success).
 """
-import glob, json, math, os, sys, time, urllib.request
+import argparse, json, math, os, sys, time
 
-kind, label, seed = sys.argv[1], sys.argv[2], int(sys.argv[3])
-HOST = sys.argv[4] if len(sys.argv) > 4 else "http://127.0.0.1:8188"
+import comfy_client
+
+ap = argparse.ArgumentParser(description="ComfyUI benchmark for H3-Image, FLUX 3 Klein, and ACE Music V1 Flash.")
+ap.add_argument("kind", choices=["h3img", "flux3", "ace"])
+ap.add_argument("label")
+ap.add_argument("seed", type=int)
+ap.add_argument("host", nargs="?", default="http://127.0.0.1:8188")
+args = ap.parse_args()
+
+kind, label, seed = args.kind, args.label, args.seed
+HOST = args.host
+
+_TPL_DIR = None
+
+
 def _templates():
     """The official template JSONs: NM_TEMPLATES, or the comfyui_workflow_templates_json package of this Python."""
+    global _TPL_DIR
+    if _TPL_DIR is not None:
+        return _TPL_DIR
     if os.environ.get("NM_TEMPLATES"):
-        return os.environ["NM_TEMPLATES"]
+        _TPL_DIR = os.environ["NM_TEMPLATES"]
+        return _TPL_DIR
     import importlib.util
     spec = importlib.util.find_spec("comfyui_workflow_templates_json")
     if spec is None or not spec.submodule_search_locations:
-        sys.exit("comfyui_workflow_templates_json not found: run with ComfyUI's Python or set NM_TEMPLATES")
-    return os.path.join(list(spec.submodule_search_locations)[0], "templates")
-
-
-TPL = _templates()
+        comfy_client.die("comfyui_workflow_templates_json not found: run with ComfyUI's Python or set NM_TEMPLATES")
+    _TPL_DIR = os.path.join(list(spec.submodule_search_locations)[0], "templates")
+    return _TPL_DIR
 
 
 def tpl_widget(name, node_id, idx=0):
-    d = json.load(open(f"{TPL}/{name}.json"))
-    return next(n for n in d["nodes"] if n["id"] == node_id)["widgets_values"][idx]
+    path = os.path.join(_templates(), f"{name}.json")
+    try:
+        with open(path, encoding="utf-8") as f:
+            d = json.load(f)
+    except OSError as exc:
+        comfy_client.die(f"failed to read template file {path}: {exc}")
+    except json.JSONDecodeError as exc:
+        comfy_client.die(f"invalid JSON in template file {path}: {exc}")
+    try:
+        return next(n for n in d["nodes"] if n["id"] == node_id)["widgets_values"][idx]
+    except (KeyError, IndexError, StopIteration, TypeError) as exc:
+        comfy_client.die(f"missing node {node_id} widget[{idx}] in template file {path}: {exc}")
+
+
+def _read_text_file(env_name, path):
+    try:
+        with open(path, encoding="utf-8") as f:
+            return f.read().strip()
+    except OSError as exc:
+        comfy_client.die(f"failed to read {env_name} ({path}): {exc}")
 
 
 suffix = os.environ.get("NM_PROMPT_SUFFIX", "")
@@ -78,8 +111,8 @@ elif kind == "flux3":
     }
 elif kind == "ace":
     # ACE_CAPTION_FILE / ACE_LYRICS_FILE / ACE_SECONDS override the template's song (for listening tests)
-    caption = open(os.environ["ACE_CAPTION_FILE"]).read().strip() if os.environ.get("ACE_CAPTION_FILE") else tpl_widget("audio_ace_music_flash", 2)
-    lyrics = open(os.environ["ACE_LYRICS_FILE"]).read().strip() if os.environ.get("ACE_LYRICS_FILE") else tpl_widget("audio_ace_music_flash", 3)
+    caption = _read_text_file("ACE_CAPTION_FILE", os.environ["ACE_CAPTION_FILE"]) if os.environ.get("ACE_CAPTION_FILE") else tpl_widget("audio_ace_music_flash", 2)
+    lyrics = _read_text_file("ACE_LYRICS_FILE", os.environ["ACE_LYRICS_FILE"]) if os.environ.get("ACE_LYRICS_FILE") else tpl_widget("audio_ace_music_flash", 3)
     duration = float(os.environ.get("ACE_SECONDS") or tpl_widget("audio_ace_music_flash", 4))
     song = int(os.environ.get("ACE_SONG_SEED", "42"))
     info = {"seconds": duration, "steps": 15, "song_seed": song}
@@ -105,25 +138,16 @@ else:
     sys.exit("unknown kind " + kind)
 
 
-def call(path, data=None):
-    req = urllib.request.Request(HOST + path, data=json.dumps(data).encode() if data else None,
-                                 headers={"Content-Type": "application/json"})
-    try:
-        return json.loads(urllib.request.urlopen(req, timeout=30).read())
-    except urllib.error.HTTPError as e:
-        print(json.dumps({"label": label, "kind": kind, "status": "http_error", "body": e.read().decode()[:1500]}, ensure_ascii=False)); sys.exit(1)
-
-
 events = []
-body = {"prompt": wf}
+client_id = None
 if os.environ.get("NM_NODE_TIMES"):
     import asyncio, threading, uuid
     import aiohttp
-    cid = uuid.uuid4().hex; ready = threading.Event(); body["client_id"] = cid
+    client_id = uuid.uuid4().hex; ready = threading.Event()
 
     async def _ws():
         async with aiohttp.ClientSession() as s:
-            async with s.ws_connect(HOST.replace("http", "ws", 1) + "/ws?clientId=" + cid, max_msg_size=0) as ws:
+            async with s.ws_connect(comfy_client.normalize_host(HOST).replace("http", "ws", 1) + "/ws?clientId=" + client_id, max_msg_size=0) as ws:
                 ready.set()
                 async for m in ws:
                     if m.type != aiohttp.WSMsgType.TEXT: continue
@@ -154,20 +178,23 @@ def node_times():
     return out
 
 
-t0 = time.time()
-pid = call("/prompt", body)["prompt_id"]
-while True:
-    time.sleep(1)
-    h = call("/history/" + pid)
-    if pid in h and h[pid].get("status", {}).get("completed") is not None:
-        st = h[pid]["status"]; break
+t0 = time.monotonic()
+try:
+    pid = comfy_client.submit_prompt(HOST, wf, client_id=client_id, timeout=30)
+    entry = comfy_client.poll_history(
+        HOST, pid, timeout_s=3600, poll_interval=1.0, request_timeout=30.0, start_time=t0
+    )
+except comfy_client.ComfyClientError as exc:
+    comfy_client.emit_json_error(
+        exc,
+        fields={"label": label, "kind": kind, "seed": seed, **info},
+    )
 if events: time.sleep(0.5)  # let the websocket thread see the last events
-msgs = {m[0]: m[1] for m in st.get("messages", [])}
-ts = {k: v.get("timestamp") for k, v in msgs.items()}
-end = ts.get("execution_success") or ts.get("execution_error")
-srv = round((end - ts["execution_start"]) / 1000, 1) if end and ts.get("execution_start") else None
-err = msgs.get("execution_error", {})
-print(json.dumps({"label": label, "kind": kind, "seed": seed, "status": st.get("status_str"), "server_s": srv,
-                  "wall_s": round(time.time() - t0, 1), **info, **({"nodes": node_times()} if events else {}),
-                  "err": (str(err.get("exception_type", "")) + ": " + str(err.get("exception_message", ""))[:600]) if err else ""},
-                 ensure_ascii=False))
+exec_info = comfy_client.extract_execution_info(entry)
+srv = round(exec_info.server_s, 1) if exec_info.server_s is not None else None
+print(json.dumps({"label": label, "kind": kind, "seed": seed, "status": exec_info.status_str, "server_s": srv,
+                  "wall_s": round(time.monotonic() - t0, 1), **info, **({"nodes": node_times()} if events else {}),
+                  "err": exec_info.format_error(max_msg_len=600)},
+                 ensure_ascii=False), flush=True)
+if exec_info.is_error:
+    sys.exit(1)
