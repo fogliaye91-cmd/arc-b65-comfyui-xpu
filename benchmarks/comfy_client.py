@@ -5,7 +5,9 @@ environments (e.g. benchmarks/suite.sh requires stdlib-only python3).
 """
 from __future__ import annotations
 
+import http.client
 import json
+import math
 import os
 import sys
 import time
@@ -86,6 +88,10 @@ class ExecutionInfo:
     def is_error(self) -> bool:
         return self.status_str == "error"
 
+    @property
+    def is_success(self) -> bool:
+        return self.status_str == "success"
+
     def format_error(self, max_msg_len: int = 600) -> str:
         """Format execution_error as '<type>: <message>' or '' when no error exists."""
         if not self.error_type and not self.error_message:
@@ -105,6 +111,23 @@ def _build_url(host: str, path: str) -> str:
     return f"{base}{path}"
 
 
+def _validate_positive_float(name: str, value: Any) -> float:
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        raise ComfyClientError(
+            f"invalid {name}={value!r}: expected a finite number > 0",
+            status="config_error",
+            exit_code=2,
+        )
+    val = float(value)
+    if not math.isfinite(val) or val <= 0:
+        raise ComfyClientError(
+            f"invalid {name}={value!r}: must be a finite number > 0",
+            status="config_error",
+            exit_code=2,
+        )
+    return val
+
+
 def _positive_float_env(name: str, default: float) -> float:
     raw = os.environ.get(name)
     if raw is None or raw == "":
@@ -117,9 +140,9 @@ def _positive_float_env(name: str, default: float) -> float:
             status="config_error",
             exit_code=2,
         ) from exc
-    if val <= 0:
+    if not math.isfinite(val) or val <= 0:
         raise ComfyClientError(
-            f"invalid environment variable {name}={raw!r}: must be > 0",
+            f"invalid environment variable {name}={raw!r}: must be a finite number > 0",
             status="config_error",
             exit_code=2,
         )
@@ -159,6 +182,8 @@ def request_json(
         raise ComfyConnectionError(f"failed to connect to {url}: {exc.reason}") from exc
     except TimeoutError as exc:
         raise ComfyTimeoutError(f"request timed out after {timeout:g}s for {url}") from exc
+    except http.client.HTTPException as exc:
+        raise ComfyConnectionError(f"HTTP protocol error for {url}: {exc}") from exc
     except OSError as exc:
         raise ComfyConnectionError(f"network error for {url}: {exc}") from exc
 
@@ -235,8 +260,11 @@ def poll_history(
       COMFY_TIMEOUT        Override timeout_s (seconds, positive float).
       COMFY_POLL_INTERVAL  Override poll_interval (seconds, positive float).
     """
-    effective_timeout = _positive_float_env("COMFY_TIMEOUT", timeout_s)
-    effective_interval = _positive_float_env("COMFY_POLL_INTERVAL", poll_interval)
+    validated_timeout = _validate_positive_float("timeout_s", timeout_s)
+    validated_interval = _validate_positive_float("poll_interval", poll_interval)
+    effective_request_timeout = _validate_positive_float("request_timeout", request_timeout)
+    effective_timeout = _positive_float_env("COMFY_TIMEOUT", validated_timeout)
+    effective_interval = _positive_float_env("COMFY_POLL_INTERVAL", validated_interval)
     t0 = start_time if start_time is not None else time.monotonic()
     deadline = t0 + effective_timeout
     consecutive_errors = 0
@@ -248,7 +276,7 @@ def poll_history(
                 f"timed out after {effective_timeout:g}s waiting for prompt {prompt_id} on {normalize_host(host)}"
             )
 
-        req_timeout = min(request_timeout, max(0.1, remaining))
+        req_timeout = min(effective_request_timeout, max(0.1, remaining))
         try:
             history = get_json(host, f"/history/{prompt_id}", timeout=req_timeout)
             consecutive_errors = 0

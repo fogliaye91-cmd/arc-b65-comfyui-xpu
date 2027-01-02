@@ -62,5 +62,5 @@ print(json.dumps({"label": label, "kind": kind, "seed": seed, "status": info.sta
                   "wall_s": round(time.monotonic() - t0, 1), "steps": steps, "res": f"{W}x{H}",
                   "err": info.format_error(max_msg_len=600)},
                  ensure_ascii=False), flush=True)
-if info.is_error:
+if not info.is_success:
     sys.exit(1)

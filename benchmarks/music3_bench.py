@@ -73,5 +73,5 @@ err = [m[:400] for m in info.error_messages]
 out = [f.get("filename") for o in (h.get("outputs") or {}).values() for f in (o.get("audio") or [])]
 print(json.dumps({"label": label, "seed": seed, "status": info.status_str, "server_s": srv,
                   "steps": steps, "seconds": seconds, "files": out, "err": err}, ensure_ascii=False), flush=True)
-if info.is_error:
+if not info.is_success:
     sys.exit(1)

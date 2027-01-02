@@ -24,8 +24,9 @@ except comfy_client.ComfyClientError as exc:
     comfy_client.die(exc.message, code=exc.exit_code)
 
 info = comfy_client.extract_execution_info(entry)
-if info.is_error:
-    comfy_client.die(f"OmniXPUStatus workflow failed: {info.format_error() or 'unknown error'}")
+if not info.is_success:
+    detail = info.format_error() or (f"status={info.status_str}" if info.status_str else "unknown error")
+    comfy_client.die(f"OmniXPUStatus workflow failed: {detail}")
 
 outputs = entry.get("outputs")
 out = outputs.get("2", {}) if isinstance(outputs, dict) else {}
