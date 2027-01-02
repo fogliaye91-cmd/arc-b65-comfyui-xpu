@@ -16,8 +16,10 @@ This module
 
 OMNIXPU_PIN_MEMORY=0 disables it. Deployed as ComfyUI-OmniXPU/fixes/xpu_pinned_memory.py.
 """
+import dataclasses
 import logging
 import os
+import sys
 
 import torch
 
@@ -38,11 +40,53 @@ def _pinned_copy(t):
     return out
 
 
+def _uses_base_to_device(params):
+    """Return True iff params inherits the standard BaseLayoutParams.to_device behavior."""
+    if "to_device" in getattr(params, "__dict__", ()):
+        return False
+    cls = type(params)
+    to_device = getattr(cls, "to_device", None)
+    if to_device is None:
+        return False
+    base_mod = sys.modules.get("comfy_kitchen.tensor.base")
+    base_cls = getattr(base_mod, "BaseLayoutParams", None) if base_mod is not None else None
+    if isinstance(base_cls, type):
+        return isinstance(params, base_cls) and to_device is getattr(base_cls, "to_device", None)
+    defining = [c for c in cls.__mro__ if "to_device" in c.__dict__]
+    return len(defining) == 1
+
+
+def _params_to_pinned_cpu(params):
+    """Copy XPU tensor fields of a layout Params dataclass asynchronously into pinned CPU memory."""
+    if (
+        not dataclasses.is_dataclass(params)
+        or isinstance(params, type)
+        or not callable(getattr(params, "_tensor_fields", None))
+        or not _uses_base_to_device(params)
+    ):
+        return params.to_device("cpu")
+    updates = {}
+    for field_name in params._tensor_fields():
+        val = getattr(params, field_name)
+        if val is None:
+            continue
+        if isinstance(val, torch.Tensor):
+            if val.device.type == "xpu":
+                updates[field_name] = _pinned_copy(val)
+            elif val.device.type != "cpu":
+                return params.to_device("cpu")
+    return dataclasses.replace(params, **updates)
+
+
 def _to_pinned_cpu(t):
     """Pinned-CPU copy of a device tensor; QuantizedTensor keeps its layout/params."""
     q = getattr(t, "_qdata", None)
     if isinstance(q, torch.Tensor) and hasattr(t, "_copy_with"):
-        return t._copy_with(qdata=_pinned_copy(q), params=t._params.to_device("cpu"), clone_params=False)
+        return t._copy_with(
+            qdata=_pinned_copy(q),
+            params=_params_to_pinned_cpu(t._params),
+            clone_params=False,
+        )
     return _pinned_copy(t)
 
 
