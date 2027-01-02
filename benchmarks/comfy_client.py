@@ -10,6 +10,7 @@ import os
 import sys
 import time
 import urllib.error
+import urllib.parse
 import urllib.request
 from dataclasses import dataclass, field
 from typing import Any, NoReturn
@@ -93,9 +94,101 @@ class ExecutionInfo:
         return f"{self.error_type}: {self.error_message[:max_msg_len]}"
 
 
+_ALLOWED_SCHEMES = ("http", "https")
+
+
+class _NoRedirectHandler(urllib.request.HTTPRedirectHandler):
+    """Reject all HTTP 3xx redirects instead of following them."""
+
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        if fp is not None:
+            try:
+                fp.close()
+            except Exception:
+                pass
+        raise urllib.error.HTTPError(
+            req.full_url,
+            code,
+            f"HTTP {code} redirect is not allowed",
+            headers,
+            None,
+        )
+
+    def http_error_302(self, req, fp, code, msg, headers):
+        if fp is not None:
+            try:
+                fp.close()
+            except Exception:
+                pass
+        raise urllib.error.HTTPError(
+            req.full_url,
+            code,
+            f"HTTP {code} redirect is not allowed",
+            headers,
+            None,
+        )
+
+    http_error_301 = http_error_303 = http_error_307 = http_error_308 = http_error_302
+
+
+def _build_http_opener() -> urllib.request.OpenerDirector:
+    """Create an HTTP/HTTPS-only opener that refuses redirects and non-HTTP schemes."""
+    opener = urllib.request.OpenerDirector()
+    for handler in (
+        urllib.request.UnknownHandler(),
+        urllib.request.HTTPHandler(),
+        urllib.request.HTTPSHandler(),
+        _NoRedirectHandler(),
+        urllib.request.HTTPErrorProcessor(),
+        urllib.request.HTTPDefaultErrorHandler(),
+    ):
+        opener.add_handler(handler)
+    return opener
+
+
+_HTTP_OPENER = _build_http_opener()
+
+
 def normalize_host(host: str) -> str:
-    """Return host URL without a trailing slash."""
-    return host.rstrip("/")
+    """Validate and normalize an http(s) host URL without a trailing slash."""
+    if not isinstance(host, str) or not host:
+        raise ComfyConnectionError("host URL must be a non-empty string")
+    if any(ch.isspace() or ord(ch) < 0x20 or ord(ch) == 0x7F for ch in host):
+        raise ComfyConnectionError(f"invalid host URL {host!r}: contains whitespace or control characters")
+
+    try:
+        parsed = urllib.parse.urlsplit(host)
+    except ValueError as exc:
+        raise ComfyConnectionError(f"invalid host URL {host!r}: {exc}") from exc
+
+    if parsed.scheme not in _ALLOWED_SCHEMES:
+        raise ComfyConnectionError(
+            f"unsupported URL scheme {parsed.scheme!r} in host {host!r}; only http and https are allowed"
+        )
+    if not parsed.hostname:
+        raise ComfyConnectionError(f"missing hostname in host URL {host!r}")
+    if parsed.username is not None or parsed.password is not None or "@" in parsed.netloc:
+        raise ComfyConnectionError(f"embedded credentials are not allowed in host URL {host!r}")
+    if parsed.query or parsed.fragment or "?" in host or "#" in host:
+        raise ComfyConnectionError(f"query strings and fragments are not allowed in host URL {host!r}")
+    try:
+        _ = parsed.port
+    except ValueError as exc:
+        raise ComfyConnectionError(f"invalid port in host URL {host!r}: {exc}") from exc
+
+    path = parsed.path.rstrip("/")
+    return urllib.parse.urlunsplit((parsed.scheme, parsed.netloc, path, "", ""))
+
+
+def _validate_prompt_id(prompt_id: Any) -> str:
+    """Validate that prompt_id is a safe single path segment."""
+    if not isinstance(prompt_id, str) or not prompt_id:
+        raise ComfyJSONError("invalid prompt_id: must be a non-empty string")
+    if any(ch.isspace() or ord(ch) < 0x20 or ord(ch) == 0x7F for ch in prompt_id):
+        raise ComfyJSONError(f"invalid prompt_id {prompt_id!r}: contains whitespace or control characters")
+    if "/" in prompt_id or "\\" in prompt_id or prompt_id in (".", "..") or ".." in prompt_id:
+        raise ComfyJSONError(f"invalid prompt_id {prompt_id!r}: path separators and traversal segments are not allowed")
+    return prompt_id
 
 
 def _build_url(host: str, path: str) -> str:
@@ -145,13 +238,20 @@ def request_json(
         raise ComfyConnectionError(f"invalid URL {url!r}: {exc}") from exc
 
     try:
-        with urllib.request.urlopen(req, timeout=timeout) as resp:
+        with _HTTP_OPENER.open(req, timeout=timeout) as resp:
             raw_bytes = resp.read()
     except urllib.error.HTTPError as exc:
-        try:
-            body = exc.read().decode("utf-8", errors="replace")[:max_error_body]
-        except Exception:
+        if 300 <= exc.code < 400:
             body = ""
+        else:
+            try:
+                body = exc.read().decode("utf-8", errors="replace")[:max_error_body]
+            except Exception:
+                body = ""
+        try:
+            exc.close()
+        except Exception:
+            pass
         raise ComfyHTTPError(exc.code, body, url) from exc
     except urllib.error.URLError as exc:
         if isinstance(exc.reason, TimeoutError):
@@ -216,7 +316,7 @@ def submit_prompt(
     pid = resp.get("prompt_id")
     if not isinstance(pid, str) or not pid:
         raise ComfyJSONError(f"missing 'prompt_id' in /prompt response: {str(resp)[:300]}")
-    return pid
+    return _validate_prompt_id(pid)
 
 
 def poll_history(
@@ -235,6 +335,11 @@ def poll_history(
       COMFY_TIMEOUT        Override timeout_s (seconds, positive float).
       COMFY_POLL_INTERVAL  Override poll_interval (seconds, positive float).
     """
+    base_host = normalize_host(host)
+    validated_pid = _validate_prompt_id(prompt_id)
+    encoded_pid = urllib.parse.quote(validated_pid, safe="")
+    history_path = f"/history/{encoded_pid}"
+
     effective_timeout = _positive_float_env("COMFY_TIMEOUT", timeout_s)
     effective_interval = _positive_float_env("COMFY_POLL_INTERVAL", poll_interval)
     t0 = start_time if start_time is not None else time.monotonic()
@@ -245,16 +350,16 @@ def poll_history(
         remaining = deadline - time.monotonic()
         if remaining <= 0:
             raise ComfyTimeoutError(
-                f"timed out after {effective_timeout:g}s waiting for prompt {prompt_id} on {normalize_host(host)}"
+                f"timed out after {effective_timeout:g}s waiting for prompt {validated_pid} on {base_host}"
             )
 
         req_timeout = min(request_timeout, max(0.1, remaining))
         try:
-            history = get_json(host, f"/history/{prompt_id}", timeout=req_timeout)
+            history = get_json(base_host, history_path, timeout=req_timeout)
             consecutive_errors = 0
         except ComfyHTTPError as exc:
-            # 4xx client errors are not transient; fail immediately.
-            if exc.status_code is not None and 400 <= exc.status_code < 500:
+            # 3xx redirects and 4xx client errors are not transient; fail immediately.
+            if exc.status_code is not None and 300 <= exc.status_code < 500:
                 raise
             consecutive_errors += 1
             sys.stderr.write(
@@ -272,7 +377,7 @@ def poll_history(
             if consecutive_errors >= max_transient_errors:
                 raise
         else:
-            entry = history.get(prompt_id)
+            entry = history.get(validated_pid)
             if isinstance(entry, dict):
                 status = entry.get("status")
                 if isinstance(status, dict):
@@ -283,7 +388,7 @@ def poll_history(
         remaining = deadline - time.monotonic()
         if remaining <= 0:
             raise ComfyTimeoutError(
-                f"timed out after {effective_timeout:g}s waiting for prompt {prompt_id} on {normalize_host(host)}"
+                f"timed out after {effective_timeout:g}s waiting for prompt {validated_pid} on {base_host}"
             )
         time.sleep(min(effective_interval, remaining))
 

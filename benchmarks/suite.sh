@@ -113,7 +113,7 @@ if [[ "$NM_ENABLED" == "1" ]]; then
   require_executable "$NMP" "NM_PYTHON ($NMP)"
 fi
 
-if ! "$P" -c 'import sys, urllib.request; urllib.request.urlopen(sys.argv[1].rstrip("/") + "/system_stats", timeout=5).read()' "$HOST" >/dev/null 2>&1; then
+if ! "$P" -c 'import sys, comfy_client; comfy_client.get_json(sys.argv[1], "/system_stats", timeout=5)' "$HOST" >/dev/null 2>&1; then
   die "ComfyUI server is not reachable at ${HOST%/}/system_stats"
 fi
 
