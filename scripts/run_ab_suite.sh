@@ -162,17 +162,33 @@ mkdir -p "$REPO/work" "$LOG_DIR"
 rm -f "$OUT_JSON"
 
 BASE_DIR_ARG=(--base-directory "$COMFY_DIR")
+SERVER_PID=""
 
 stop_server() {
+  if [[ -n "${SERVER_PID:-}" ]]; then
+    if kill -0 "$SERVER_PID" 2>/dev/null; then
+      kill "$SERVER_PID" 2>/dev/null || true
+      for _ in $(seq 1 20); do
+        kill -0 "$SERVER_PID" 2>/dev/null || break
+        sleep 1
+      done
+      if kill -0 "$SERVER_PID" 2>/dev/null; then
+        kill -9 "$SERVER_PID" 2>/dev/null || true
+      fi
+    fi
+    wait "$SERVER_PID" 2>/dev/null || true
+    SERVER_PID=""
+  fi
+  local port_pattern="main\.py.*--port ${PORT}([[:space:]]|\$)"
   local -a pids=()
-  mapfile -t pids < <(pgrep -f "main.py.*--port $PORT" || true)
+  mapfile -t pids < <(pgrep -f "$port_pattern" || true)
   if [[ ${#pids[@]} -gt 0 ]]; then
     kill "${pids[@]}" 2>/dev/null || true
     for _ in $(seq 1 20); do
-      pgrep -f "main.py.*--port $PORT" >/dev/null || break
+      pgrep -f "$port_pattern" >/dev/null || break
       sleep 1
     done
-    mapfile -t pids < <(pgrep -f "main.py.*--port $PORT" || true)
+    mapfile -t pids < <(pgrep -f "$port_pattern" || true)
     if [[ ${#pids[@]} -gt 0 ]]; then
       kill -9 "${pids[@]}" 2>/dev/null || true
     fi
@@ -186,13 +202,12 @@ start_server() {
   (
     export ZE_AFFINITY_MASK="$CARD"
     py_root="$(dirname "$(dirname "$PY")")"
-    LD_LIBRARY_PATH="${py_root}/lib:${py_root}/lib/omni-native"
+    LD_LIBRARY_PATH="${py_root}/lib:${py_root}/lib/omni-native${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
     export LD_LIBRARY_PATH
     if [[ -n "${EXTRA_PYTHONPATH:-}" ]]; then
       export PYTHONPATH="${EXTRA_PYTHONPATH}:${PYTHONPATH:-}"
     fi
     export PYTHONUNBUFFERED=1
-    export HF_ENDPOINT="https://hf-mirror.com"
     export OMNI_XPU_B65_AS="b70"
     if [[ -n "$ENV_FILE" ]]; then
       set -a
@@ -201,17 +216,29 @@ start_server() {
       set +a
     fi
     cd "$COMFY_DIR" || exit 1
-    nohup "$PY" main.py --listen 127.0.0.1 --port "$PORT" "${BASE_DIR_ARG[@]}" > "$logfile" 2>&1 < /dev/null &
-  )
+    exec nohup "$PY" main.py --listen 127.0.0.1 --port "$PORT" "${BASE_DIR_ARG[@]}"
+  ) > "$logfile" 2>&1 < /dev/null &
+  SERVER_PID=$!
   for i in $(seq 1 90); do
     if curl -sf --max-time 2 "$HOST/system_stats" >/dev/null 2>&1; then
-      echo "  [$STAGE/$task] server ready in ${i}s (card=$CARD port=$PORT)"
+      echo "  [$STAGE/$task] server ready in ${i}s (card=$CARD port=$PORT pid=$SERVER_PID)"
       return 0
+    fi
+    if ! kill -0 "$SERVER_PID" 2>/dev/null; then
+      wait "$SERVER_PID" 2>/dev/null || true
+      echo "ERROR: server process (pid=$SERVER_PID) exited early for $STAGE/$task (see $logfile)" >&2
+      if [[ -f "$logfile" ]]; then
+        tail -n 40 "$logfile" >&2
+      fi
+      SERVER_PID=""
+      exit 1
     fi
     sleep 1
   done
   echo "ERROR: server failed to start for $STAGE/$task (see $logfile)" >&2
-  tail -n 40 "$logfile" >&2
+  if [[ -f "$logfile" ]]; then
+    tail -n 40 "$logfile" >&2
+  fi
   exit 1
 }
 

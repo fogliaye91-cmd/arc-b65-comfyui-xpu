@@ -28,7 +28,10 @@ EOF
 }
 
 case "${1:-}" in
-  ""|-h|--help)
+  "")
+    usage_error "Missing required <target-ComfyUI-dir> argument"
+    ;;
+  -h|--help)
     usage
     exit 0
     ;;
