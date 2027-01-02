@@ -959,7 +959,78 @@ def _load_cute_backend():
         return None, f"cute load failed: {e}"
 
 
+def _format_fallback_reason_key(reason_key):
+    if isinstance(reason_key, str):
+        return reason_key
+    tag = reason_key[0]
+    if tag == "masked":
+        (
+            _,
+            b,
+            mask_shape,
+            dim_head,
+            device_type,
+            dtype,
+            enable_gqa,
+            custom_scale,
+        ) = reason_key
+        parts = []
+        if b != 1:
+            parts.append(f"batch={b}")
+        parts.append(f"mask={mask_shape}")
+        if dim_head not in (64, 128):
+            parts.append(f"dim_head={dim_head}")
+        if device_type != "xpu":
+            parts.append(f"device={device_type}")
+        if dtype != torch.float16 and dtype != torch.bfloat16:
+            parts.append(f"dtype={dtype}")
+        if enable_gqa:
+            parts.append("enable_gqa")
+        if custom_scale:
+            parts.append("custom_scale")
+        return ",".join(parts)
+    if tag == "common":
+        (
+            _,
+            b,
+            dim_head,
+            device_type,
+            dtype,
+            enable_gqa,
+            custom_scale,
+        ) = reason_key
+        parts = []
+        if b != 1:
+            parts.append(f"batch={b}")
+        if dim_head not in (64, 128):
+            parts.append(f"dim_head={dim_head}")
+        if device_type != "xpu":
+            parts.append(f"device={device_type}")
+        if dtype != torch.float16 and dtype != torch.bfloat16:
+            parts.append(f"dtype={dtype}")
+        if enable_gqa:
+            parts.append("enable_gqa")
+        if custom_scale:
+            parts.append("custom_scale")
+        return ",".join(parts)
+    if tag == "batch":
+        return f"batch={reason_key[1]}"
+    if tag == "cute_unsupported":
+        _, dim_head, q_len, kv_len = reason_key
+        return f"cute_unsupported=dim{dim_head},q{q_len},kv{kv_len}"
+    if tag == "dim_head":
+        _, b, dim_head = reason_key
+        if b != 1:
+            return f"batch={b},dim_head={dim_head}"
+        return f"dim_head={dim_head}"
+    return str(reason_key)
+
+
 def get_stats():
+    reasons = {}
+    for reason_key, count in _attention_fallback_reasons.items():
+        formatted = _format_fallback_reason_key(reason_key)
+        reasons[formatted] = reasons.get(formatted, 0) + count
     return {
         "policy": _backend,
         "backend": _backend_name,
@@ -967,7 +1038,7 @@ def get_stats():
         "esimd": _esimd_call_count,
         "torch_sdpa": _torch_sdpa_count,
         "fallback": _attention_fallback_count,
-        "reasons": dict(_attention_fallback_reasons),
+        "reasons": reasons,
         "routes": dict(_attention_route_counts),
         "quarantined_contracts": len(_attention_failed_contracts),
         "vision": _vision_status() if _vision_status is not None else None,
@@ -1119,7 +1190,7 @@ def apply():
     generic_details = {"backend": selected_backend}
 
     def _fallback_with_reasons(
-        reasons,
+        reason_key,
         q,
         k,
         v,
@@ -1134,12 +1205,15 @@ def apply():
         global _attention_fallback_count
         if not torch.compiler.is_compiling():
             _attention_fallback_count += 1
-            key = ",".join(reasons)
-            _attention_fallback_reasons[key] = (
-                _attention_fallback_reasons.get(key, 0) + 1
+            _attention_fallback_reasons[reason_key] = (
+                _attention_fallback_reasons.get(reason_key, 0) + 1
             )
             if _attention_fallback_count <= 5:
-                log.info("[OmniXPU] attention fallback: %s (seq=%d)", key, q_len)
+                log.info(
+                    "[OmniXPU] attention fallback: %s (seq=%d)",
+                    _format_fallback_reason_key(reason_key),
+                    q_len,
+                )
         return _pytorch_fallback(
             q,
             k,
@@ -1273,23 +1347,18 @@ def apply():
                                 error,
                             )
 
-            reasons = []
-            if b != 1:
-                reasons.append(f"batch={b}")
-            reasons.append(f"mask={mask.shape}")
-            if dim_head not in (64, 128):
-                reasons.append(f"dim_head={dim_head}")
-            if q.device.type != "xpu":
-                reasons.append(f"device={q.device.type}")
-            if q.dtype not in (fp16, bf16):
-                reasons.append(f"dtype={q.dtype}")
-            if kwargs:
-                if kwargs.get("enable_gqa", False):
-                    reasons.append("enable_gqa")
-                if "scale" in kwargs:
-                    reasons.append("custom_scale")
+            reason_key = (
+                "masked",
+                b,
+                mask.shape,
+                dim_head,
+                q.device.type,
+                q.dtype,
+                bool(kwargs.get("enable_gqa", False)) if kwargs else False,
+                "scale" in kwargs if kwargs else False,
+            )
             return _fallback_with_reasons(
-                reasons, q, k, v, heads, mask, attn_precision,
+                reason_key, q, k, v, heads, mask, attn_precision,
                 skip_reshape, skip_output_reshape, q_len, kwargs,
             )
 
@@ -1304,22 +1373,17 @@ def apply():
                 and (kwargs.get("enable_gqa", False) or "scale" in kwargs)
             )
         ):
-            reasons = []
-            if b != 1:
-                reasons.append(f"batch={b}")
-            if dim_head not in (64, 128):
-                reasons.append(f"dim_head={dim_head}")
-            if q_device_type != "xpu":
-                reasons.append(f"device={q_device_type}")
-            if q_dtype != fp16 and q_dtype != bf16:
-                reasons.append(f"dtype={q_dtype}")
-            if kwargs:
-                if kwargs.get("enable_gqa", False):
-                    reasons.append("enable_gqa")
-                if "scale" in kwargs:
-                    reasons.append("custom_scale")
+            reason_key = (
+                "common",
+                b,
+                dim_head,
+                q_device_type,
+                q_dtype,
+                bool(kwargs.get("enable_gqa", False)) if kwargs else False,
+                "scale" in kwargs if kwargs else False,
+            )
             return _fallback_with_reasons(
-                reasons, q, k, v, heads, mask, attn_precision,
+                reason_key, q, k, v, heads, mask, attn_precision,
                 skip_reshape, skip_output_reshape, q_len, kwargs,
             )
 
@@ -1407,7 +1471,7 @@ def apply():
                         )
                         if bmg_d128_contract in _attention_failed_contracts:
                             return _fallback_with_reasons(
-                                ["cute_runtime_quarantined"],
+                                "cute_runtime_quarantined",
                                 q, k, v, heads, mask, attn_precision,
                                 skip_reshape, skip_output_reshape, q_len,
                                 kwargs,
@@ -1582,13 +1646,13 @@ def apply():
 
             if b != 1:
                 return _fallback_with_reasons(
-                    [f"batch={b}"],
+                    ("batch", b),
                     q, k, v, heads, mask, attn_precision,
                     skip_reshape, skip_output_reshape, q_len, kwargs,
                 )
             if is_cute and q_len != kv_len:
                 return _fallback_with_reasons(
-                    [f"cute_unsupported=dim{dim_head},q{q_len},kv{kv_len}"],
+                    ("cute_unsupported", dim_head, q_len, kv_len),
                     q, k, v, heads, mask, attn_precision,
                     skip_reshape, skip_output_reshape, q_len, kwargs,
                 )
@@ -1700,13 +1764,13 @@ def apply():
 
             if b != 1:
                 return _fallback_with_reasons(
-                    [f"batch={b}"],
+                    ("batch", b),
                     q, k, v, heads, mask, attn_precision,
                     skip_reshape, skip_output_reshape, q_len, kwargs,
                 )
             if is_cute:
                 return _fallback_with_reasons(
-                    [f"cute_unsupported=dim{dim_head},q{q_len},kv{kv_len}"],
+                    ("cute_unsupported", dim_head, q_len, kv_len),
                     q, k, v, heads, mask, attn_precision,
                     skip_reshape, skip_output_reshape, q_len, kwargs,
                 )
@@ -1760,20 +1824,14 @@ def apply():
                 out = sdp_bhld_d120(q, k, v)
                 return out.transpose(1, 2).reshape(b, -1, heads * dim_head)
 
-            reasons = [f"batch={b}", "dim_head=120"] if b != 1 else ["dim_head=120"]
             return _fallback_with_reasons(
-                reasons, q, k, v, heads, mask, attn_precision,
+                ("dim_head", b, 120), q, k, v, heads, mask, attn_precision,
                 skip_reshape, skip_output_reshape, q_len, kwargs,
             )
 
         else:
-            reasons = (
-                [f"batch={b}", f"dim_head={dim_head}"]
-                if b != 1
-                else [f"dim_head={dim_head}"]
-            )
             return _fallback_with_reasons(
-                reasons, q, k, v, heads, mask, attn_precision,
+                ("dim_head", b, dim_head), q, k, v, heads, mask, attn_precision,
                 skip_reshape, skip_output_reshape, q_len, kwargs,
             )
 
