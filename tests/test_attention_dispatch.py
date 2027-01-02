@@ -845,3 +845,174 @@ def test_hot_path_zero_capability_probes_and_zero_env_reads(monkeypatch):
     assert all(count == 0 for count in h.probe_counts.values()), (
         f"Capability probes executed on hot path: {h.probe_counts}"
     )
+
+
+def test_fallback_reason_formatting_all_paths_and_merging(monkeypatch):
+    class FakeTorchSize(tuple):
+        def __str__(self):
+            return f"torch.Size([{', '.join(str(d) for d in self)}])"
+
+    h = make_harness(monkeypatch)
+    assert h.ok
+
+    # 1. Masked fallback: two different internal tuple keys that format to the
+    # same string must merge their counts in get_stats()["reasons"].
+    qm1 = FakeTensor((1, 32, 1024, 128), None, h.torch.bfloat16, h.xpu)
+    qm2 = FakeTensor((1, 16, 1024, 64), None, h.torch.float16, h.xpu)
+    mask_plain = FakeTensor((1024, 1024), None, h.torch.bool, h.xpu)
+    assert h.fn(qm1, qm1, qm1, 32, mask=mask_plain, skip_reshape=True).tag == "pytorch_fallback"
+    assert h.fn(qm2, qm2, qm2, 16, mask=mask_plain, skip_reshape=True).tag == "pytorch_fallback"
+
+    # Masked fallback with torch.Size-like shape and all optional reason parts
+    qm_all = FakeTensor((2, 8, 64, 80), None, h.torch.float32, h.cpu)
+    mask_sized = FakeTensor((64, 64), None, h.torch.bool, h.cpu)
+    mask_sized.shape = FakeTorchSize((64, 64))
+    assert (
+        h.fn(
+            qm_all,
+            qm_all,
+            qm_all,
+            8,
+            mask=mask_sized,
+            skip_reshape=True,
+            enable_gqa=True,
+            scale=0.125,
+        ).tag
+        == "pytorch_fallback"
+    )
+
+    # 2. Common-constraint unmasked fallback
+    qc1 = FakeTensor((1, 16, 256, 128), None, h.torch.float32, h.xpu)
+    assert h.fn(qc1, qc1, qc1, 16, skip_reshape=True).tag == "pytorch_fallback"
+    qc2 = FakeTensor((2, 8, 256, 80), None, h.torch.float32, h.cpu)
+    assert (
+        h.fn(
+            qc2,
+            qc2,
+            qc2,
+            8,
+            skip_reshape=True,
+            enable_gqa=True,
+            scale=0.5,
+        ).tag
+        == "pytorch_fallback"
+    )
+
+    # 3. D128 batch != 1 and cute_unsupported
+    qd128_b2 = FakeTensor((2, 16, 512, 128), None, h.torch.bfloat16, h.xpu)
+    assert h.fn(qd128_b2, qd128_b2, qd128_b2, 16, skip_reshape=True).tag == "pytorch_fallback"
+    qd128_q = FakeTensor((1, 16, 512, 128), None, h.torch.bfloat16, h.xpu)
+    qd128_kv = FakeTensor((1, 16, 256, 128), None, h.torch.bfloat16, h.xpu)
+    assert h.fn(qd128_q, qd128_kv, qd128_kv, 16, skip_reshape=True).tag == "pytorch_fallback"
+
+    # 4. D64 batch != 1 and cute_unsupported
+    qd64_b3 = FakeTensor((3, 16, 512, 64), None, h.torch.bfloat16, h.xpu)
+    assert h.fn(qd64_b3, qd64_b3, qd64_b3, 16, skip_reshape=True).tag == "pytorch_fallback"
+    qd64_b1 = FakeTensor((1, 16, 512, 64), None, h.torch.bfloat16, h.xpu)
+    assert h.fn(qd64_b1, qd64_b1, qd64_b1, 16, skip_reshape=True).tag == "pytorch_fallback"
+
+    # 5. D120 fallback (b == 1 and b != 1)
+    qd120_b1 = FakeTensor((1, 16, 256, 120), None, h.torch.bfloat16, h.xpu)
+    assert h.fn(qd120_b1, qd120_b1, qd120_b1, 16, skip_reshape=True).tag == "pytorch_fallback"
+    qd120_b2 = FakeTensor((2, 16, 256, 120), None, h.torch.bfloat16, h.xpu)
+    assert h.fn(qd120_b2, qd120_b2, qd120_b2, 16, skip_reshape=True).tag == "pytorch_fallback"
+
+    # 6. Other dim_head fallback (b == 1 and b != 1)
+    qd96_b1 = FakeTensor((1, 16, 256, 96), None, h.torch.bfloat16, h.xpu)
+    assert h.fn(qd96_b1, qd96_b1, qd96_b1, 16, skip_reshape=True).tag == "pytorch_fallback"
+    qd96_b2 = FakeTensor((2, 16, 256, 96), None, h.torch.bfloat16, h.xpu)
+    assert h.fn(qd96_b2, qd96_b2, qd96_b2, 16, skip_reshape=True).tag == "pytorch_fallback"
+
+    # Plain string keys pass through unchanged
+    assert h.mod._format_fallback_reason_key("cute_runtime_error") == "cute_runtime_error"
+    assert h.mod._format_fallback_reason_key("output_non_finite") == "output_non_finite"
+    assert (
+        h.mod._format_fallback_reason_key("cute_runtime_quarantined")
+        == "cute_runtime_quarantined"
+    )
+
+    stats = h.mod.get_stats()
+    assert stats["fallback"] == 13
+    assert stats["reasons"] == {
+        "mask=(1024, 1024)": 2,
+        "batch=2,mask=torch.Size([64, 64]),dim_head=80,device=cpu,dtype=torch.float32,enable_gqa,custom_scale": 1,
+        "dtype=torch.float32": 1,
+        "batch=2,dim_head=80,device=cpu,dtype=torch.float32,enable_gqa,custom_scale": 1,
+        "batch=2": 1,
+        "cute_unsupported=dim128,q512,kv256": 1,
+        "batch=3": 1,
+        "cute_unsupported=dim64,q512,kv512": 1,
+        "dim_head=120": 1,
+        "batch=2,dim_head=120": 1,
+        "dim_head=96": 1,
+        "batch=2,dim_head=96": 1,
+    }
+
+
+def test_fallback_lazy_formatting_and_log_limit(monkeypatch):
+    h = make_harness(monkeypatch)
+    assert h.ok
+
+    orig_format = h.mod._format_fallback_reason_key
+    format_calls = []
+
+    def spy_format(reason_key):
+        format_calls.append(reason_key)
+        return orig_format(reason_key)
+
+    logged = []
+
+    def spy_log_info(msg, *args):
+        logged.append(msg % args if args else msg)
+
+    monkeypatch.setattr(h.mod, "_format_fallback_reason_key", spy_format)
+    monkeypatch.setattr(h.mod.log, "info", spy_log_info)
+
+    q_mask = FakeTensor((1, 32, 1024, 128), None, h.torch.bfloat16, h.xpu)
+    mask = FakeTensor((1024, 1024), None, h.torch.bool, h.xpu)
+    q_common = FakeTensor((1, 16, 256, 128), None, h.torch.float32, h.xpu)
+    q_batch = FakeTensor((2, 16, 512, 64), None, h.torch.bfloat16, h.xpu)
+    q_unsup = FakeTensor((1, 16, 512, 64), None, h.torch.bfloat16, h.xpu)
+    q_d120 = FakeTensor((1, 16, 128, 120), None, h.torch.bfloat16, h.xpu)
+
+    # First 5 fallback calls format and log
+    h.fn(q_mask, q_mask, q_mask, 32, mask=mask, skip_reshape=True)
+    h.fn(q_common, q_common, q_common, 16, skip_reshape=True)
+    h.fn(q_batch, q_batch, q_batch, 16, skip_reshape=True)
+    h.fn(q_unsup, q_unsup, q_unsup, 16, skip_reshape=True)
+    h.fn(q_d120, q_d120, q_d120, 16, skip_reshape=True)
+
+    assert len(format_calls) == 5
+    assert logged == [
+        "[OmniXPU] attention fallback: mask=(1024, 1024) (seq=1024)",
+        "[OmniXPU] attention fallback: dtype=torch.float32 (seq=256)",
+        "[OmniXPU] attention fallback: batch=2 (seq=512)",
+        "[OmniXPU] attention fallback: cute_unsupported=dim64,q512,kv512 (seq=512)",
+        "[OmniXPU] attention fallback: dim_head=120 (seq=128)",
+    ]
+
+    # Calls after call 5 must not invoke _format_fallback_reason_key or log.info
+    for _ in range(5):
+        h.fn(q_mask, q_mask, q_mask, 32, mask=mask, skip_reshape=True)
+        h.fn(q_unsup, q_unsup, q_unsup, 16, skip_reshape=True)
+
+    assert len(format_calls) == 5
+    assert len(logged) == 5
+
+    # torch.compiler.is_compiling() guard prevents counter mutation and formatting
+    h.compiling_state["value"] = True
+    h.fn(q_mask, q_mask, q_mask, 32, mask=mask, skip_reshape=True)
+    h.compiling_state["value"] = False
+    assert len(format_calls) == 5
+
+    # get_stats() formats stored keys lazily
+    stats = h.mod.get_stats()
+    assert len(format_calls) == 5 + 5
+    assert stats["fallback"] == 15
+    assert stats["reasons"] == {
+        "mask=(1024, 1024)": 6,
+        "dtype=torch.float32": 1,
+        "batch=2": 1,
+        "cute_unsupported=dim64,q512,kv512": 6,
+        "dim_head=120": 1,
+    }
