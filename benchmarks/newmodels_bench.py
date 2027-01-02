@@ -196,5 +196,5 @@ print(json.dumps({"label": label, "kind": kind, "seed": seed, "status": exec_inf
                   "wall_s": round(time.monotonic() - t0, 1), **info, **({"nodes": node_times()} if events else {}),
                   "err": exec_info.format_error(max_msg_len=600)},
                  ensure_ascii=False), flush=True)
-if exec_info.is_error:
+if not exec_info.is_success:
     sys.exit(1)

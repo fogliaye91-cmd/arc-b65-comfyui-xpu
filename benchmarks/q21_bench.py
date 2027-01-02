@@ -73,5 +73,5 @@ print(json.dumps({"label": label, "mode": mode, "quant": Q, "seed": seed, "statu
                   "steps": steps, "res": f"{W}x{H}",
                   "err": info.format_error(max_msg_len=700)},
                  ensure_ascii=False), flush=True)
-if info.is_error:
+if not info.is_success:
     sys.exit(1)

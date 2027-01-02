@@ -96,5 +96,5 @@ print(json.dumps({"label": label, "seed": seed, "status": info.status_str,
                   "server_s": srv, "wall_s": round(time.monotonic() - t_submit, 1),
                   "steps": steps, "len": length, "res": f"{W}x{H}", "err": err},
                  ensure_ascii=False), flush=True)
-if info.is_error:
+if not info.is_success:
     sys.exit(1)
