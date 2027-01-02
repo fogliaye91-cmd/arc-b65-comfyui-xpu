@@ -396,19 +396,24 @@ def apply():
             weight = None
             bias = None
             offload_stream = None
-        input_2d = _rms_input_2d(input)
         if _should_chunk_weightless_rms(input, weight):
             _log_first("RMSNorm-chunked", input.shape)
             x = _chunked_weightless_rms_norm(
                 input, self.normalized_shape, self.eps
             )
-        elif input_2d is not None and weight is not None and weight.shape[0] == input.shape[-1]:
-            _log_first("RMSNorm", input.shape)
-            orig = input.shape
-            eps = self.eps if self.eps is not None else 1e-6
-            x = _run_rms_norm(weight, input_2d, eps).reshape(orig)
         else:
-            x = torch.nn.functional.rms_norm(input, self.normalized_shape, weight, self.eps)
+            input_2d = (
+                _rms_input_2d(input)
+                if weight is not None and input.ndim >= 2 and weight.shape[0] == input.shape[-1]
+                else None
+            )
+            if input_2d is not None:
+                _log_first("RMSNorm", input.shape)
+                orig = input.shape
+                eps = self.eps if self.eps is not None else 1e-6
+                x = _run_rms_norm(weight, input_2d, eps).reshape(orig)
+            else:
+                x = torch.nn.functional.rms_norm(input, self.normalized_shape, weight, self.eps)
         comfy_ops.uncast_bias_weight(self, weight, bias, offload_stream)
         return x
 
@@ -422,18 +427,19 @@ def apply():
         if self.comfy_cast_weights or len(self.weight_function) > 0 or len(self.bias_function) > 0:
             return _rn_cast(self, *args, **kwargs)
         input = args[0] if args else kwargs.get("input")
-        input_2d = _rms_input_2d(input) if input is not None else None
         if _should_chunk_weightless_rms(input, self.weight):
             _log_first("RMSNorm-chunked", input.shape)
             return _chunked_weightless_rms_norm(
                 input, self.normalized_shape, self.eps
             )
-        if (input_2d is not None and self.weight is not None
+        if (input is not None and input.ndim >= 2 and self.weight is not None
                 and self.weight.shape[0] == input.shape[-1]):
-            _log_first("RMSNorm", input.shape)
-            orig = input.shape
-            eps = self.eps if self.eps is not None else 1e-6
-            return _run_rms_norm(self.weight, input_2d, eps).reshape(orig)
+            input_2d = _rms_input_2d(input)
+            if input_2d is not None:
+                _log_first("RMSNorm", input.shape)
+                orig = input.shape
+                eps = self.eps if self.eps is not None else 1e-6
+                return _run_rms_norm(self.weight, input_2d, eps).reshape(orig)
         return _orig_rn_fwd(self, *args, **kwargs)
 
     RN.forward_comfy_cast_weights = _rn_cast
