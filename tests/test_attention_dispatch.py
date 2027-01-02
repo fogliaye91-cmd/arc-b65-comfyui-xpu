@@ -213,6 +213,7 @@ def make_harness(
         "OMNIXPU_EXPERIMENTAL_MASKED_D128_DSO",
         "OMNIXPU_EXPERIMENTAL_MASKED_D128_SHA256",
         "OMNI_ATTN_TRACE_CONTRACTS",
+        "OMNIXPU_DEBUG",
     ]
     for key in managed_env_keys:
         monkeypatch.delenv(key, raising=False)
@@ -374,8 +375,13 @@ def make_harness(
     probe_mod.sdp = FakeEsimd
     patches_mod = types.ModuleType(f"{pkg_name}.patches")
     patches_mod.__path__ = []
+    debug_events = []
+
+    def _record_debug_event(*args, **kwargs):
+        debug_events.append((args, kwargs))
+
     debug_mod = types.ModuleType(f"{pkg_name}.patches.debug")
-    debug_mod.log_debug_event = lambda *a, **kw: None
+    debug_mod.log_debug_event = _record_debug_event
     adapters_mod = types.ModuleType(f"{pkg_name}.adapters")
     adapters_mod.__path__ = []
     errors_mod = types.ModuleType(f"{pkg_name}.adapters.errors")
@@ -422,6 +428,7 @@ def make_harness(
         calls=calls,
         probe_counts=probe_counts,
         compiling_state=compiling_state,
+        debug_events=debug_events,
     )
 
 
@@ -845,3 +852,213 @@ def test_hot_path_zero_capability_probes_and_zero_env_reads(monkeypatch):
     assert all(count == 0 for count in h.probe_counts.values()), (
         f"Capability probes executed on hot path: {h.probe_counts}"
     )
+
+
+def test_debug_guard_disabled_skips_log_debug_event(monkeypatch, tmp_path):
+    """With OMNIXPU_DEBUG=0 (or unset), log_debug_event is never called on any route."""
+    sidecar = tmp_path / "masked.so"
+    sidecar.write_bytes(b"fake-sidecar-bytes")
+    sha = hashlib.sha256(sidecar.read_bytes()).hexdigest()
+
+    for env_val in (None, "0", "false", "no"):
+        env = {"OMNIXPU_DEBUG": env_val}
+        h = make_harness(monkeypatch, env=env)
+        assert h.ok
+        assert h.mod._DEBUG_ENABLED is False
+
+        # 1. MiniMax H3 D128
+        q, k, v = _h3_d128_tensors(h)
+        assert h.fn(q, k, v, 56, skip_reshape=True).tag == "cute.sdp_bhld_d128"
+
+        # 2. Qwen-Image 2.1 generic D128
+        q, k, v = _qwen21_generic_d128_tensors(h)
+        assert h.fn(q, k, v, 24, skip_reshape=True).tag == "cute.sdp"
+
+        # 3. MiniMax H3 VideoVAE D64
+        q, k, v = _vae_d64_tensors(h, batch=1, seq=2048)
+        assert h.fn(q, k, v, 32, skip_reshape=True).tag == "cute.sdp_minimax_h3_vae_d64"
+
+        # 4. Wan 2.2 cross
+        q, k, v = _wan22_cross_tensors(h)
+        assert h.fn(q, k, v, 40, skip_reshape=False).tag == "cute.sdp_wan22_cross"
+
+        # 5. Boogu D120
+        q, k, v = _boogu_d120_tensors(h)
+        assert h.fn(q, k, v, 28, skip_reshape=True).tag == "cute.sdp_bhld_d120"
+
+        # 6. Fallback
+        qm = FakeTensor((1, 16, 1024, 64), None, h.torch.bfloat16, h.xpu)
+        assert h.fn(qm, qm, qm, 16, skip_reshape=True).tag == "pytorch_fallback"
+
+        assert h.debug_events == []
+
+    # Masked D128 route with OMNIXPU_DEBUG=0
+    h_mask = make_harness(
+        monkeypatch,
+        env={
+            "OMNIXPU_DEBUG": "0",
+            "OMNIXPU_EXPERIMENTAL_MASKED_D128_PARTITIONS": "direct",
+            "OMNIXPU_EXPERIMENTAL_MASKED_D128_DSO": str(sidecar),
+            "OMNIXPU_EXPERIMENTAL_MASKED_D128_SHA256": sha,
+        },
+    )
+    q = FakeTensor((1, 32, 512, 128), None, h_mask.torch.bfloat16, h_mask.xpu)
+    k = FakeTensor((1, 32, 512, 128), None, h_mask.torch.bfloat16, h_mask.xpu)
+    v = FakeTensor((1, 32, 512, 128), None, h_mask.torch.bfloat16, h_mask.xpu)
+    mask = FakeTensor((512, 512), None, h_mask.torch.bool, h_mask.xpu)
+    assert h_mask.fn(q, k, v, 32, mask=mask, skip_reshape=True).tag == "masked_direct"
+    assert h_mask.debug_events == []
+
+    # PTL-H Torch SDPA route with OMNIXPU_DEBUG=0
+    h_ptl = make_harness(
+        monkeypatch,
+        target="ptl-h",
+        torch_version="2.12.0+xpu",
+        backend="auto",
+        env={"OMNIXPU_DEBUG": "0"},
+    )
+    qp = FakeTensor((1, 30, 1024, 128), None, h_ptl.torch.bfloat16, h_ptl.xpu)
+    assert h_ptl.fn(qp, qp, qp, 30, skip_reshape=True).tag == "pytorch_fallback"
+    assert h_ptl.debug_events == []
+
+
+def test_debug_guard_enabled_preserves_exact_payloads_and_refresh(monkeypatch, tmp_path):
+    """With OMNIXPU_DEBUG=1, all 8 attention log_debug_event sites emit unchanged payloads."""
+    h = make_harness(monkeypatch, env={"OMNIXPU_DEBUG": "1"})
+    assert h.ok
+    assert h.mod._DEBUG_ENABLED is True
+
+    # 1. MiniMax H3 D128 (fixed BMG D128 route)
+    h.debug_events.clear()
+    q, k, v = _h3_d128_tensors(h)
+    assert h.fn(q, k, v, 56, skip_reshape=True).tag == "cute.sdp_bhld_d128"
+    assert len(h.debug_events) == 2
+    assert h.debug_events[0] == (
+        ("dispatch", "attention", {"q": q, "k": k, "v": v, "mask": None}),
+        {"details": {"policy": "auto"}, "verbose_only": True},
+    )
+    k_args, k_kw = h.debug_events[1]
+    assert k_args[:2] == ("kernel", "attention")
+    assert set(k_args[2].keys()) == {"q", "k", "v"}
+    assert k_kw == {
+        "details": {
+            "backend": "cute",
+            "route": "minimax_h3_h56_bf16_d128_qkv_bhld",
+        }
+    }
+
+    # 2. Animate 2 cross (dynamic BMG D128 route)
+    h.debug_events.clear()
+    qa = FakeTensor((1, 44550, 40 * 128), None, h.torch.float16, h.xpu)
+    ka = FakeTensor((1, 512, 40 * 128), None, h.torch.float16, h.xpu)
+    va = FakeTensor((1, 512, 40 * 128), None, h.torch.float16, h.xpu)
+    assert h.fn(qa, ka, va, 40, skip_reshape=False).tag == "cute.sdp_bhld_d128"
+    assert len(h.debug_events) == 2
+    assert h.debug_events[1][1] == {
+        "details": {
+            "backend": "cute",
+            "route": "animate2_b1_fp16_d128_q44550_kv512_cross",
+        }
+    }
+
+    # 3. Wan 2.2 cross
+    h.debug_events.clear()
+    qw, kw, vw = _wan22_cross_tensors(h)
+    assert h.fn(qw, kw, vw, 40, skip_reshape=False).tag == "cute.sdp_wan22_cross"
+    assert len(h.debug_events) == 2
+    assert h.debug_events[1][0][:2] == ("kernel", "attention")
+    assert set(h.debug_events[1][0][2].keys()) == {"q", "k", "v"}
+    assert h.debug_events[1][1] == {
+        "details": {"backend": "cute", "route": "wan22_t2v_turbo_720p_cross"}
+    }
+
+    # 4. MiniMax H3 VideoVAE D64
+    h.debug_events.clear()
+    qv, kv, vv = _vae_d64_tensors(h, batch=1, seq=2048)
+    assert h.fn(qv, kv, vv, 32, skip_reshape=True).tag == "cute.sdp_minimax_h3_vae_d64"
+    assert len(h.debug_events) == 2
+    assert h.debug_events[1] == (
+        ("kernel", "attention", {"q": qv, "k": kv, "v": vv}),
+        {"details": {"backend": "cute", "route": "minimax_h3_video_vae_fp16_d64"}},
+    )
+
+    # 5. Boogu D120
+    h.debug_events.clear()
+    qb, kb, vb = _boogu_d120_tensors(h)
+    assert h.fn(qb, kb, vb, 28, skip_reshape=True).tag == "cute.sdp_bhld_d120"
+    assert len(h.debug_events) == 2
+    assert h.debug_events[1] == (
+        ("kernel", "attention", {"q": qb, "k": kb, "v": vb}),
+        {"details": {"backend": "cute", "route": "boogu_cute_d120_bhld"}},
+    )
+
+    # 6. Generic CUTE D128
+    h.debug_events.clear()
+    qg, kg, vg = _qwen21_generic_d128_tensors(h)
+    assert h.fn(qg, kg, vg, 24, skip_reshape=True).tag == "cute.sdp"
+    assert len(h.debug_events) == 2
+    assert h.debug_events[1][0][:2] == ("kernel", "attention")
+    assert set(h.debug_events[1][0][2].keys()) == {"q", "k", "v"}
+    assert h.debug_events[1][1] == {"details": {"backend": "cute"}}
+
+    # 7. Masked D128
+    sidecar = tmp_path / "masked.so"
+    sidecar.write_bytes(b"fake-sidecar-bytes")
+    sha = hashlib.sha256(sidecar.read_bytes()).hexdigest()
+    for variant, expected_route in [
+        ("direct", "bmg_b1_bf16_d128_masked_direct"),
+        ("1", "bmg_b1_bf16_d128_masked_split1"),
+        ("4", "bmg_b1_bf16_d128_masked_split4"),
+    ]:
+        h_mask = make_harness(
+            monkeypatch,
+            env={
+                "OMNIXPU_DEBUG": "1",
+                "OMNIXPU_EXPERIMENTAL_MASKED_D128_PARTITIONS": variant,
+                "OMNIXPU_EXPERIMENTAL_MASKED_D128_DSO": str(sidecar),
+                "OMNIXPU_EXPERIMENTAL_MASKED_D128_SHA256": sha,
+            },
+        )
+        qm = FakeTensor((1, 32, 512, 128), None, h_mask.torch.bfloat16, h_mask.xpu)
+        km = FakeTensor((1, 32, 512, 128), None, h_mask.torch.bfloat16, h_mask.xpu)
+        vm = FakeTensor((1, 32, 512, 128), None, h_mask.torch.bfloat16, h_mask.xpu)
+        msk = FakeTensor((512, 512), None, h_mask.torch.bool, h_mask.xpu)
+        h_mask.fn(qm, km, vm, 32, mask=msk, skip_reshape=True)
+        assert len(h_mask.debug_events) == 2
+        assert h_mask.debug_events[0] == (
+            ("dispatch", "attention", {"q": qm, "k": km, "v": vm, "mask": msk}),
+            {"details": {"policy": "auto"}, "verbose_only": True},
+        )
+        assert h_mask.debug_events[1][0][:2] == ("kernel", "attention")
+        assert set(h_mask.debug_events[1][0][2].keys()) == {"q", "k", "v", "mask"}
+        assert h_mask.debug_events[1][1] == {
+            "details": {"backend": "cute", "route": expected_route}
+        }
+
+    # 8. PTL-H Torch SDPA
+    h_ptl = make_harness(
+        monkeypatch,
+        target="ptl-h",
+        torch_version="2.12.0+xpu",
+        backend="auto",
+        env={"OMNIXPU_DEBUG": "1"},
+    )
+    qp = FakeTensor((1, 30, 1024, 128), None, h_ptl.torch.bfloat16, h_ptl.xpu)
+    kp = FakeTensor((1, 30, 1024, 128), None, h_ptl.torch.bfloat16, h_ptl.xpu)
+    vp = FakeTensor((1, 30, 1024, 128), None, h_ptl.torch.bfloat16, h_ptl.xpu)
+    assert h_ptl.fn(qp, kp, vp, 30, skip_reshape=True).tag == "pytorch_fallback"
+    assert len(h_ptl.debug_events) == 2
+    assert h_ptl.debug_events[1] == (
+        ("kernel", "attention", {"q": qp, "k": kp, "v": vp}),
+        {"details": {"backend": "torch", "route": "ptl_torch_workflow"}},
+    )
+
+    # Refreshing OMNIXPU_DEBUG via apply() toggles debug logging cleanly
+    monkeypatch.setenv("OMNIXPU_DEBUG", "0")
+    ok, err = h_ptl.mod.apply()
+    assert ok and err is None
+    assert h_ptl.mod._DEBUG_ENABLED is False
+    h_ptl.debug_events.clear()
+    attn_mod = sys.modules["comfy.ldm.modules.attention"]
+    attn_mod.optimized_attention(qp, kp, vp, 30, skip_reshape=True)
+    assert h_ptl.debug_events == []

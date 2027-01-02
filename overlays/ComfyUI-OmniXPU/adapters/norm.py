@@ -21,6 +21,15 @@ _logged_chunked_rms = False
 _logged_seedvr_group_norm = False
 _allow_noncontiguous_rms = False
 _strict_noncontiguous_views = os.environ.get("OMNIXPU_NORM_STRICT_VIEWS", "0") == "1"
+
+
+def _is_debug_enabled():
+    return os.environ.get("OMNIXPU_DEBUG", "0").strip().lower() in {"1", "true", "yes"}
+
+
+_DEBUG_ENABLED = _is_debug_enabled()
+_LAYER_NORM_DEBUG_DETAILS = {"backend": "esimd"}
+_RMS_NORM_DEBUG_DETAILS = {"backend": "esimd"}
 _ones_weight_cache = {}
 _allow_h120_rms = False
 _allow_bmg_group_norm = False
@@ -172,22 +181,24 @@ def _log_first(op, shape):
 
 
 def _run_layer_norm(x, weight, bias, eps):
-    log_debug_event(
-        "kernel",
-        "layer_norm",
-        {"input": x, "weight": weight, "bias": bias},
-        details={"backend": "esimd"},
-    )
+    if _DEBUG_ENABLED:
+        log_debug_event(
+            "kernel",
+            "layer_norm",
+            {"input": x, "weight": weight, "bias": bias},
+            details=_LAYER_NORM_DEBUG_DETAILS,
+        )
     return _omni_norm.layer_norm(x, weight, bias, eps)
 
 
 def _run_rms_norm(weight, x, eps):
-    log_debug_event(
-        "kernel",
-        "rms_norm",
-        {"input": x, "weight": weight},
-        details={"backend": "esimd"},
-    )
+    if _DEBUG_ENABLED:
+        log_debug_event(
+            "kernel",
+            "rms_norm",
+            {"input": x, "weight": weight},
+            details=_RMS_NORM_DEBUG_DETAILS,
+        )
     return _omni_norm.rms_norm(weight, x, eps)
 
 
@@ -229,12 +240,13 @@ def _should_chunk_weightless_rms(input, weight):
 
 
 def _run_group_norm(x, num_groups, weight, bias, eps):
-    log_debug_event(
-        "kernel",
-        "group_norm_bmg",
-        {"input": x, "weight": weight, "bias": bias},
-        details={"backend": "bmg_sycl", "groups": int(num_groups)},
-    )
+    if _DEBUG_ENABLED:
+        log_debug_event(
+            "kernel",
+            "group_norm_bmg",
+            {"input": x, "weight": weight, "bias": bias},
+            details={"backend": "bmg_sycl", "groups": int(num_groups)},
+        )
     return _omni_norm.group_norm_bmg(
         x, num_groups, weight, bias, eps
     )
@@ -259,8 +271,10 @@ def _run_seedvr_group_norm(x, num_groups, weight, bias, eps):
 
 def apply():
     global _allow_bmg_group_norm, _allow_seedvr_group_norm
-    global _allow_h120_rms, _allow_noncontiguous_rms, _omni_norm
+    global _allow_h120_rms, _allow_noncontiguous_rms, _omni_norm, _DEBUG_ENABLED
     import sys
+
+    _DEBUG_ENABLED = _is_debug_enabled()
     probe = sys.modules.get("ComfyUI-OmniXPU.probe")
     if probe.norm is None:
         return False, "omni_xpu_kernel norm not available"
