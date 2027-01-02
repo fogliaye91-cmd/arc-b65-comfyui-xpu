@@ -44,19 +44,25 @@ jobs:
             echo "No .sh files found under scripts/ or benchmarks/; skipping shellcheck."
             exit 0
           fi
-          printf 'shellcheck --severity=error on %d file(s):\n' "${#sh_files[@]}"
+          printf 'shellcheck --severity=warning on %d file(s):\n' "${#sh_files[@]}"
           printf '  %s\n' "${sh_files[@]}"
-          shellcheck --severity=error "${sh_files[@]}"
+          shellcheck --severity=warning "${sh_files[@]}"
 
       - name: Check Python syntax (py_compile)
         shell: bash
         run: |
           set -euo pipefail
-          mapfile -d '' -t py_files < <(find scripts benchmarks -type f -name '*.py' -print0 | sort -z)
+          mapfile -d '' -t py_files < <(find scripts benchmarks overlays tests -type f -name '*.py' -print0 | sort -z)
           if (( ${#py_files[@]} == 0 )); then
-            echo "No .py files found under scripts/ or benchmarks/; skipping py_compile."
+            echo "No .py files found under scripts/, benchmarks/, overlays/, or tests/; skipping py_compile."
             exit 0
           fi
           printf 'python3 -m py_compile on %d file(s):\n' "${#py_files[@]}"
           printf '  %s\n' "${py_files[@]}"
           python3 -m py_compile "${py_files[@]}"
+
+      - name: Run stdlib unit tests (unittest)
+        shell: bash
+        run: |
+          set -euo pipefail
+          python3 -m unittest -v scripts/test_music3_rope_dense.py scripts/test_seedvr_ada.py
