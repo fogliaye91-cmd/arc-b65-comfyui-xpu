@@ -7,6 +7,7 @@ the direct fast path is used only when weight and bias hooks are absent.
 
 import logging
 import os
+import weakref
 
 import torch
 import comfy.model_management
@@ -552,6 +553,55 @@ def apply():
             import comfy.ldm.krea2.model as _krea2_model
 
             _KreaRMS = _krea2_model.RMSNorm
+            _KREA2_WEIGHT_CACHE_ATTR = "_omnixpu_krea2_fp32_weight_cache"
+
+            def _clear_krea2_rms_weight_cache(module):
+                if hasattr(module, _KREA2_WEIGHT_CACHE_ATTR):
+                    delattr(module, _KREA2_WEIGHT_CACHE_ATTR)
+
+            def _get_krea2_rms_weight(module, device):
+                scale = module.scale
+                if (
+                    scale.device != device
+                    or getattr(scale, "requires_grad", False)
+                    or getattr(comfy.model_management, "in_training", False)
+                ):
+                    _clear_krea2_rms_weight_cache(module)
+                    return (
+                        comfy.model_management.cast_to(
+                            scale, dtype=torch.float32, device=device
+                        )
+                        + 1.0
+                    )
+
+                key = (
+                    scale.device,
+                    scale.dtype,
+                    tuple(scale.shape),
+                    scale.data_ptr(),
+                    getattr(scale, "_version", None),
+                    device,
+                )
+                cached = getattr(module, _KREA2_WEIGHT_CACHE_ATTR, None)
+                if cached is not None:
+                    scale_ref, cached_key, cached_weight = cached
+                    if scale_ref() is scale and cached_key == key:
+                        return cached_weight
+
+                weight = (
+                    comfy.model_management.cast_to(
+                        scale, dtype=torch.float32, device=device
+                    )
+                    + 1.0
+                )
+                try:
+                    scale_ref = weakref.ref(scale)
+                except TypeError:
+                    _clear_krea2_rms_weight_cache(module)
+                    return weight
+
+                setattr(module, _KREA2_WEIGHT_CACHE_ATTR, (scale_ref, key, weight))
+                return weight
 
             @trace_patch(
                 "norm.Krea2RMSNorm.forward",
@@ -561,14 +611,16 @@ def apply():
             )
             def _krea2_rms_forward(self, x):
                 dtype = x.dtype
-                weight = comfy.model_management.cast_to(
-                    self.scale, dtype=torch.float32, device=x.device) + 1.0
+                weight = _get_krea2_rms_weight(self, x.device)
                 h = x.shape[-1]
                 if (_omni_norm is not None and x.is_xpu and x.ndim >= 2
                         and h <= 8192 and h % 32 == 0):
                     _log_first("Krea2RMSNorm", x.shape)
                     orig = x.shape
-                    x_2d = x.float().reshape(-1, h).contiguous()
+                    x_2d = x.to(
+                        dtype=torch.float32,
+                        memory_format=torch.contiguous_format,
+                    ).reshape(-1, h)
                     return _run_rms_norm(weight, x_2d, self.eps).reshape(orig).to(dtype)
                 return torch.nn.functional.rms_norm(
                     x.float(), (h,), weight=weight, eps=self.eps).to(dtype)
