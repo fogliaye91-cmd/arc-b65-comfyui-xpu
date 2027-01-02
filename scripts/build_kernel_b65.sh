@@ -230,7 +230,8 @@ echo "  OMNI_BUILD_JOBS       = $OMNI_BUILD_JOBS"
 echo "  SRC_DIR               = $SRC_DIR"
 echo "  DIST_DIR              = $DIST_DIR"
 require_cmd icpx ocloc
-icpx --version | head -1
+ICPX_VERSION="$(icpx --version)"
+printf '%s\n' "${ICPX_VERSION%%$'\n'*}"
 
 echo
 echo "Building wheel (isolated; does NOT modify the target venv)..."
