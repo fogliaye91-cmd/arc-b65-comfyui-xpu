@@ -122,6 +122,13 @@ def _attention_caller():
 _TRACE_CONTRACTS = os.environ.get("OMNI_ATTN_TRACE_CONTRACTS", "0") in {"1", "true", "yes"}
 
 
+def _is_debug_enabled():
+    return os.environ.get("OMNIXPU_DEBUG", "0").strip().lower() in {"1", "true", "yes"}
+
+
+_DEBUG_ENABLED = _is_debug_enabled()
+
+
 def _trace_attention_contract(
     q,
     k,
@@ -975,8 +982,11 @@ def get_stats():
 
 
 def apply():
-    global _backend_sdp, _backend_name, _vision_status
+    global _backend_sdp, _backend_name, _vision_status, _DEBUG_ENABLED
     import sys
+
+    _DEBUG_ENABLED = _is_debug_enabled()
+    debug_enabled = _DEBUG_ENABLED
 
     probe = sys.modules.get("ComfyUI-OmniXPU.probe")
     target = _omni_xpu_target()
@@ -1117,6 +1127,34 @@ def apply():
         "route": "minimax_h3_video_vae_fp16_d64",
     }
     generic_details = {"backend": selected_backend}
+    masked_details_by_route = {
+        "bmg_b1_bf16_d128_masked_direct": {
+            "backend": "cute",
+            "route": "bmg_b1_bf16_d128_masked_direct",
+        },
+        "bmg_b1_bf16_d128_masked_split1": {
+            "backend": "cute",
+            "route": "bmg_b1_bf16_d128_masked_split1",
+        },
+        "bmg_b1_bf16_d128_masked_split4": {
+            "backend": "cute",
+            "route": "bmg_b1_bf16_d128_masked_split4",
+        },
+    }
+    bmg_d128_details_by_route = {
+        "minimax_h3_h56_bf16_d128_qkv_bhld": {
+            "backend": "cute",
+            "route": "minimax_h3_h56_bf16_d128_qkv_bhld",
+        },
+        "bmg_b2_bf16_d128_self": {
+            "backend": "cute",
+            "route": "bmg_b2_bf16_d128_self",
+        },
+        "bmg_b1_bf16_d128_prefix_rectangular": {
+            "backend": "cute",
+            "route": "bmg_b1_bf16_d128_prefix_rectangular",
+        },
+    }
 
     def _fallback_with_reasons(
         reasons,
@@ -1168,13 +1206,14 @@ def apply():
         global _attention_fallback_count, _torch_sdpa_count
         global _attention_experimental_warning_emitted
 
-        log_debug_event(
-            "dispatch",
-            "attention",
-            {"q": q, "k": k, "v": v, "mask": mask},
-            details=policy_details,
-            verbose_only=True,
-        )
+        if debug_enabled:
+            log_debug_event(
+                "dispatch",
+                "attention",
+                {"q": q, "k": k, "v": v, "mask": mask},
+                details=policy_details,
+                verbose_only=True,
+            )
         if _TRACE_CONTRACTS:
             _trace_attention_contract(
                 q,
@@ -1238,14 +1277,16 @@ def apply():
                                 + masked_prepared[0]
                             )
                             _record_attention_route(route)
-                            log_debug_event(
-                                "kernel", "attention",
-                                {"q": masked_prepared[1],
-                                 "k": masked_prepared[2],
-                                 "v": masked_prepared[3],
-                                 "mask": mask},
-                                details={"backend": "cute", "route": route},
-                            )
+                            if debug_enabled:
+                                log_debug_event(
+                                    "kernel", "attention",
+                                    {"q": masked_prepared[1],
+                                     "k": masked_prepared[2],
+                                     "v": masked_prepared[3],
+                                     "mask": mask},
+                                    details=masked_details_by_route.get(route)
+                                    or {"backend": "cute", "route": route},
+                                )
                             if skip_output_reshape:
                                 return out
                             return out.transpose(1, 2).reshape(
@@ -1351,12 +1392,13 @@ def apply():
                             q_len,
                             q_dtype,
                         )
-                log_debug_event(
-                    "kernel",
-                    "attention",
-                    {"q": q, "k": k, "v": v},
-                    details=ptl_torch_details,
-                )
+                if debug_enabled:
+                    log_debug_event(
+                        "kernel",
+                        "attention",
+                        {"q": q, "k": k, "v": v},
+                        details=ptl_torch_details,
+                    )
                 return _pytorch_fallback(
                     q,
                     k,
@@ -1446,12 +1488,14 @@ def apply():
                                 kv_len,
                                 q_dtype,
                             )
-                    log_debug_event(
-                        "kernel",
-                        "attention",
-                        {"q": q_bhld, "k": k_bhld, "v": v_bhld},
-                        details={"backend": "cute", "route": route},
-                    )
+                    if debug_enabled:
+                        log_debug_event(
+                            "kernel",
+                            "attention",
+                            {"q": q_bhld, "k": k_bhld, "v": v_bhld},
+                            details=bmg_d128_details_by_route.get(route)
+                            or {"backend": "cute", "route": route},
+                        )
                     try:
                         out = sdp_bhld_d128(q_bhld, k_bhld, v_bhld)
                         if skip_output_reshape:
@@ -1551,12 +1595,13 @@ def apply():
                 q_blhd = q.view(b, q_len, heads, dim_head).contiguous()
                 k_blhd = k.view(b, kv_len, heads, dim_head).contiguous()
                 v_blhd = v.view(b, kv_len, heads, dim_head).contiguous()
-                log_debug_event(
-                    "kernel",
-                    "attention",
-                    {"q": q_blhd, "k": k_blhd, "v": v_blhd},
-                    details=wan22_details,
-                )
+                if debug_enabled:
+                    log_debug_event(
+                        "kernel",
+                        "attention",
+                        {"q": q_blhd, "k": k_blhd, "v": v_blhd},
+                        details=wan22_details,
+                    )
                 out = sdp_wan22_cross(q_blhd, k_blhd, v_blhd)
                 if validate_output_env and (out != out).any():
                     _attention_fallback_count += 1
@@ -1650,12 +1695,13 @@ def apply():
                                 q_len,
                                 q_dtype,
                             )
-                    log_debug_event(
-                        "kernel",
-                        "attention",
-                        {"q": q, "k": k, "v": v},
-                        details=h3_vae_details,
-                    )
+                    if debug_enabled:
+                        log_debug_event(
+                            "kernel",
+                            "attention",
+                            {"q": q, "k": k, "v": v},
+                            details=h3_vae_details,
+                        )
                     try:
                         return _run_minimax_h3_vae_d64(
                             q, k, v, b, q_len, heads, dim_head,
@@ -1751,12 +1797,13 @@ def apply():
                             q_len,
                             q_dtype,
                         )
-                log_debug_event(
-                    "kernel",
-                    "attention",
-                    {"q": q, "k": k, "v": v},
-                    details=d120_details,
-                )
+                if debug_enabled:
+                    log_debug_event(
+                        "kernel",
+                        "attention",
+                        {"q": q, "k": k, "v": v},
+                        details=d120_details,
+                    )
                 out = sdp_bhld_d120(q, k, v)
                 return out.transpose(1, 2).reshape(b, -1, heads * dim_head)
 
@@ -1808,12 +1855,13 @@ def apply():
             k_blhd = k.view(b, -1, heads, dim_head).contiguous()
             v_blhd = v.view(b, -1, heads, dim_head).contiguous()
 
-        log_debug_event(
-            "kernel",
-            "attention",
-            {"q": q_blhd, "k": k_blhd, "v": v_blhd},
-            details=generic_details,
-        )
+        if debug_enabled:
+            log_debug_event(
+                "kernel",
+                "attention",
+                {"q": q_blhd, "k": k_blhd, "v": v_blhd},
+                details=generic_details,
+            )
         out = sdp_fn(q_blhd, k_blhd, v_blhd)
 
         # ESIMD accumulates in FP16, so keep its overflow safety check. CUTE
